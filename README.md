@@ -9,7 +9,7 @@
 </p>
 
 <p align="center">
-  <a href="https://dl.freedom8964.com/"><img src="https://img.shields.io/badge/下载-v2.10.1-blue" alt="下载"></a>
+  <a href="https://dl.freedom8964.com/"><img src="https://img.shields.io/badge/下载-v2.10.2-blue" alt="下载"></a>
   <a href="https://github.com/Freecode100Year/UltraLightBrowser"><img src="https://img.shields.io/badge/源码-GitHub-181717?logo=github" alt="GitHub"></a>
   <a href="https://gitlab.com/sj9292008133/UltraLightBrowser"><img src="https://img.shields.io/badge/源码-GitLab-fc6d26?logo=gitlab" alt="GitLab"></a>
   <img src="https://img.shields.io/badge/Windows-10%20%7C%2011%20x64-0078d4?logo=windows" alt="Platform">
@@ -184,7 +184,7 @@ UltraLightBrowser 把这些问题放在一个约 21MB 的 exe 里解决：**双�
 所有发布文件都从本仓库源码编译（Windows 版在 Linux 上用 clang-cl + Windows SDK 交叉编译，C 运行库静态链接，不用另装 VC++ 运行库）。下载后建议校验：
 
 ```powershell
-Get-FileHash .\UltraLightBrowser-v2.10.1-Windows-x64.exe -Algorithm SHA256   # 与下载页的 SHA256SUMS.txt 对比
+Get-FileHash .\UltraLightBrowser-v2.10.2-Windows-x64.exe -Algorithm SHA256   # 与下载页的 SHA256SUMS.txt 对比
 ```
 
 ## 功能
@@ -401,6 +401,10 @@ tests/                       单元测试、页面资源检查、Windows 界面�
 
 ## 最近更新
 
+- **v2.10.2**：日常维护与发布：
+  - 网络组件升级 `Xray-core`、`klauspost/compress`（v1.20.5）、`lukechampine.com/blake3`（v1.5.3）与 `golang.org/x/time`（v0.16.0），`govulncheck` 无已知漏洞。
+  - 合并 Linux 原生 GTK4 + PipeWire + CEF 工作区（`linux/`），修复 Rust `clippy` 告警并更新 `linux/Cargo.lock`。
+  - GitHub Actions 工作流全部升级并固定至 Node 24 对应 commit SHA，CI 补充 `rust/adblock` 与 `ulb-core` 的 `clippy` / 单元测试。
 - **v2.10.1**：日常维护：
   - 网络组件升级 `Xray-core`、`xtls/reality`、`quic-go`、`golang.org/x/net`（v0.63.0）及 `gorilla/websocket`，修复 `govulncheck` 报告的 `GO-2026-6278`（WebSocket 掩码密钥使用弱随机数），`govulncheck` 已无已知漏洞。
   - 线路链接解析同时拒绝 `insecure=1` / `insecure=true`（与 `allowInsecure` 一致），补全 `LineStore::ProtocolOf` 与设置页导入提示对 `hysteria2://` / `hy2://` 的支持并补充单元测试。
