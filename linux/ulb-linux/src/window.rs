@@ -304,7 +304,7 @@ pub fn run_browser(
     let mut extensions = ExtensionsStore::new(&paths.data_dir);
     extensions.load_index();
 
-    let mut scripts = UserScriptStore::new(paths.data_dir.join("scripts"), "2.10.1");
+    let mut scripts = UserScriptStore::new(paths.data_dir.join("scripts"), "2.10.2");
     scripts.load();
 
     let (ipc_tx, ipc_rx) = std::sync::mpsc::channel::<IpcCommand>();

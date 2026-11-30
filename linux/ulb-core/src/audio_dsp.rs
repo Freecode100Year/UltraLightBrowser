@@ -547,8 +547,10 @@ mod tests {
 
     #[test]
     fn generates_audio_dsp_and_update_scripts() {
-        let mut settings = AppSettings::default();
-        settings.system_audio_passthrough = false;
+        let mut settings = AppSettings {
+            system_audio_passthrough: false,
+            ..Default::default()
+        };
         let js = build_audio_dsp_script(&settings, true);
         assert!(js.contains("ultralight-true-peak-limiter"));
         assert!(js.contains("\"device\":\"headphones\""));

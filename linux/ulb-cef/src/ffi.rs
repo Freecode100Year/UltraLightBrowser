@@ -20,6 +20,7 @@ pub struct CefStr {
 }
 
 impl CefStr {
+    #[allow(clippy::should_implement_trait)]
     pub fn from_str(s: &str) -> Self {
         let mut raw = sys::cef_string_t::default();
         let utf16: Vec<u16> = s.encode_utf16().collect();
@@ -55,6 +56,10 @@ impl Drop for CefStr {
 }
 
 /// Decodes a borrowed `*const cef_string_t` into a Rust `String`.
+///
+/// # Safety
+/// If `s` is non-null, it must point to a valid `cef_string_t` whose `str_` buffer
+/// is valid for `length` UTF-16 code units for the duration of this call.
 pub unsafe fn read_cef_str(s: *const sys::cef_string_t) -> String {
     if s.is_null() {
         return String::new();
@@ -68,6 +73,10 @@ pub unsafe fn read_cef_str(s: *const sys::cef_string_t) -> String {
 }
 
 /// Decodes and frees a `cef_string_userfree_t` returned by a CEF getter.
+///
+/// # Safety
+/// `s` must be null or a valid `cef_string_userfree_t` allocated by CEF that has not
+/// already been freed.
 pub unsafe fn take_userfree_str(s: sys::cef_string_userfree_t) -> String {
     if s.is_null() {
         return String::new();
@@ -125,6 +134,7 @@ impl_cef_struct!(
 
 impl<C: CefStruct + Default, S> CefObject<C, S> {
     /// Allocates a new refcounted CEF callback object with reference count = 1.
+    #[allow(clippy::new_ret_no_self)]
     pub fn new(init_c: impl FnOnce(&mut C), state: S) -> *mut C {
         let mut c = C::default();
         init_c(&mut c);
