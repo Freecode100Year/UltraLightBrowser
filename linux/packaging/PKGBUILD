@@ -1,5 +1,5 @@
 pkgname=ultralightbrowser-git
-pkgver=2.10.2
+pkgver=2.10.3
 pkgrel=1
 pkgdesc="Native Omarchy GTK4 + PipeWire browser powered by system CEF with Safari-style UI and macOS Edge identity"
 arch=('x86_64')
