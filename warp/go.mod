@@ -6,7 +6,7 @@ toolchain go1.27.4
 
 require (
 	github.com/xtls/xray-core v1.260327.1-0.20261130155309-919d0ae8eb54
-	golang.org/x/crypto v0.59.0
+	golang.org/x/crypto v0.60.0
 	golang.org/x/sys v0.50.0
 	golang.zx2c4.com/wireguard v0.0.0-20261024220952-b3bc704ef0ee
 )
