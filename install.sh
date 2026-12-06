@@ -63,7 +63,10 @@ cleanup() {
 }
 trap cleanup EXIT
 
-TMP_WORK="$(mktemp -d -t ulb-install-XXXXXX)"
+# 在磁盘缓存目录中克隆/构建，避免 Omarchy 的 tmpfs (/tmp) 占用过多内存
+CACHE_PARENT="${XDG_CACHE_HOME:-$HOME/.cache}"
+mkdir -p "$CACHE_PARENT"
+TMP_WORK="$(mktemp -d "$CACHE_PARENT/ulb-install.XXXXXX")"
 
 if [[ -f "$PWD/linux/packaging/PKGBUILD" && -f "$PWD/linux/Cargo.toml" && -f "$PWD/warp/go.mod" ]]; then
   info "检测到本地源码仓库：$PWD"
@@ -101,6 +104,9 @@ if command -v ulb-linux >/dev/null 2>&1; then
   ulb-linux --check
   echo
   info "现在可以直接运行：ulb-linux（或从应用启动器打开 UltraLightBrowser）"
+  if command -v omarchy >/dev/null 2>&1; then
+    info "设为 Omarchy 默认浏览器：omarchy default browser ultralightbrowser.desktop"
+  fi
   info "卸载命令：sudo pacman -R ultralightbrowser-git"
 else
   die "安装似乎未生成 /usr/bin/ulb-linux，请检查上方输出。"

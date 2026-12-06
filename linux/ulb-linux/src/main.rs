@@ -40,20 +40,47 @@ fn find_warp_binary() -> Option<PathBuf> {
     None
 }
 
+struct CliArgs {
+    private_mode: bool,
+    headless_check: bool,
+    smoke_test: bool,
+    urls: Vec<String>,
+}
+
+fn parse_cli_args<I>(args: I) -> CliArgs
+where
+    I: IntoIterator<Item = String>,
+{
+    let mut parsed = CliArgs {
+        private_mode: false,
+        headless_check: false,
+        smoke_test: false,
+        urls: Vec::new(),
+    };
+    for arg in args {
+        match arg.as_str() {
+            "--private" | "--incognito" => parsed.private_mode = true,
+            "--check" => parsed.headless_check = true,
+            "--smoke-test" => parsed.smoke_test = true,
+            _ if arg.starts_with("--") => {}
+            _ => parsed.urls.push(arg),
+        }
+    }
+    parsed
+}
+
 fn main() {
     // CEF spawns helper processes (--type=renderer/gpu/zygote) from the same binary.
     if let Some(code) = ulb_cef::try_execute_subprocess() {
         std::process::exit(code);
     }
 
-    let args: Vec<String> = std::env::args().skip(1).collect();
-    let private_mode = args.iter().any(|a| a == "--private");
-    let headless_check = args.iter().any(|a| a == "--check");
-    let smoke_test = args.iter().any(|a| a == "--smoke-test");
-    let urls: Vec<String> = args
-        .into_iter()
-        .filter(|a| !a.starts_with("--"))
-        .collect();
+    let CliArgs {
+        private_mode,
+        headless_check,
+        smoke_test,
+        urls,
+    } = parse_cli_args(std::env::args().skip(1));
 
     if headless_check {
         let ua = ulb_core::user_agent::build_macos_edge_user_agent(
@@ -101,4 +128,20 @@ fn main() {
     });
 
     app.run_with_args::<&str>(&[]);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::parse_cli_args;
+
+    #[test]
+    fn accepts_omarchy_incognito_and_private_flags() {
+        let parsed = parse_cli_args(["--incognito", "https://example.com"].map(String::from));
+        assert!(parsed.private_mode);
+        assert_eq!(parsed.urls, vec!["https://example.com"]);
+
+        let parsed_private = parse_cli_args(["--private"].map(String::from));
+        assert!(parsed_private.private_mode);
+        assert!(parsed_private.urls.is_empty());
+    }
 }
