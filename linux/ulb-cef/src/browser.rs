@@ -4,7 +4,10 @@ use crate::stealth_headers::{macos_edge_request_headers, map_cef_resource_type};
 use gtk4::cairo::{Format, ImageSurface};
 use gtk4::gdk;
 use gtk4::prelude::*;
-use gtk4::{DrawingArea, EventControllerKey, EventControllerMotion, EventControllerScroll, EventControllerScrollFlags, GestureClick, Widget};
+use gtk4::{
+    DrawingArea, EventControllerFocus, EventControllerKey, EventControllerMotion,
+    EventControllerScroll, EventControllerScrollFlags, GestureClick, IMMulticontext, Widget,
+};
 use std::cell::RefCell;
 use std::os::raw::c_int;
 use std::ptr;
@@ -409,7 +412,47 @@ impl CefTabView {
         });
         drawing.add_controller(scroll);
 
+        let im_ctx = IMMulticontext::new();
+        im_ctx.set_client_widget(Some(drawing));
+
+        let vs_commit = Arc::clone(vs);
+        im_ctx.connect_commit(move |_, text| {
+            ime_commit_text(&vs_commit, text);
+        });
+
+        let vs_preedit = Arc::clone(vs);
+        im_ctx.connect_preedit_changed(move |ctx| {
+            let (text, _attrs, cursor) = ctx.preedit_string();
+            if text.is_empty() {
+                ime_cancel_composition(&vs_preedit);
+            } else {
+                ime_set_composition(&vs_preedit, &text, cursor);
+            }
+        });
+
+        let vs_preedit_end = Arc::clone(vs);
+        im_ctx.connect_preedit_end(move |_| {
+            ime_cancel_composition(&vs_preedit_end);
+        });
+
+        let focus_ctrl = EventControllerFocus::new();
+        let im_focus_in = im_ctx.clone();
+        let vs_focus_in = Arc::clone(vs);
+        focus_ctrl.connect_enter(move |_| {
+            im_focus_in.focus_in();
+            set_browser_focus(&vs_focus_in, true);
+        });
+        let im_focus_out = im_ctx.clone();
+        let vs_focus_out = Arc::clone(vs);
+        focus_ctrl.connect_leave(move |_| {
+            im_focus_out.focus_out();
+            ime_cancel_composition(&vs_focus_out);
+            set_browser_focus(&vs_focus_out, false);
+        });
+        drawing.add_controller(focus_ctrl);
+
         let key = EventControllerKey::new();
+        key.set_im_context(Some(&im_ctx));
         let vs_kd = Arc::clone(vs);
         key.connect_key_pressed(move |_, kv, code, mods| {
             send_key(&vs_kd, kv, code, mods, true);
@@ -464,6 +507,120 @@ fn send_click(vs: &ClientState, button: u32, count: i32, x: f64, y: f64, up: boo
     }
 }
 
+fn set_browser_focus(vs: &ClientState, focused: bool) {
+    let ptr_raw = *vs.browser.lock().unwrap();
+    if ptr_raw == 0 {
+        return;
+    }
+    unsafe {
+        let b = ptr_raw as *mut sys::cef_browser_t;
+        if let Some(get_host) = (*b).get_host {
+            let host = get_host(b);
+            if !host.is_null() {
+                if let Some(f) = (*host).set_focus {
+                    f(host, i32::from(focused));
+                }
+                cef_release(host);
+            }
+        }
+    }
+}
+
+fn ime_commit_text(vs: &ClientState, text: &str) {
+    if text.is_empty() {
+        return;
+    }
+    let ptr_raw = *vs.browser.lock().unwrap();
+    if ptr_raw == 0 {
+        return;
+    }
+    unsafe {
+        let b = ptr_raw as *mut sys::cef_browser_t;
+        if let Some(get_host) = (*b).get_host {
+            let host = get_host(b);
+            if !host.is_null() {
+                if let Some(f) = (*host).ime_commit_text {
+                    let cs = CefStr::from_str(text);
+                    let replace = sys::cef_range_t {
+                        from: u32::MAX,
+                        to: u32::MAX,
+                    };
+                    f(host, cs.as_ptr(), &replace, 0);
+                }
+                cef_release(host);
+            }
+        }
+    }
+}
+
+fn ime_set_composition(vs: &ClientState, text: &str, cursor_chars: i32) {
+    let ptr_raw = *vs.browser.lock().unwrap();
+    if ptr_raw == 0 {
+        return;
+    }
+    let utf16_len = text.encode_utf16().count() as u32;
+    let cursor_utf16 = if cursor_chars <= 0 {
+        0
+    } else {
+        text.chars()
+            .take(cursor_chars as usize)
+            .map(|c| c.len_utf16() as u32)
+            .sum::<u32>()
+            .min(utf16_len)
+    };
+    unsafe {
+        let b = ptr_raw as *mut sys::cef_browser_t;
+        if let Some(get_host) = (*b).get_host {
+            let host = get_host(b);
+            if !host.is_null() {
+                if let Some(f) = (*host).ime_set_composition {
+                    let cs = CefStr::from_str(text);
+                    let underline = sys::cef_composition_underline_t {
+                        size: std::mem::size_of::<sys::cef_composition_underline_t>(),
+                        range: sys::cef_range_t {
+                            from: 0,
+                            to: utf16_len,
+                        },
+                        color: 0xFF_FF_FF_FF,
+                        background_color: 0,
+                        thick: 0,
+                        style: sys::cef_composition_underline_style_t_CEF_CUS_SOLID,
+                    };
+                    let replace = sys::cef_range_t {
+                        from: u32::MAX,
+                        to: u32::MAX,
+                    };
+                    let selection = sys::cef_range_t {
+                        from: cursor_utf16,
+                        to: cursor_utf16,
+                    };
+                    f(host, cs.as_ptr(), 1, &underline, &replace, &selection);
+                }
+                cef_release(host);
+            }
+        }
+    }
+}
+
+fn ime_cancel_composition(vs: &ClientState) {
+    let ptr_raw = *vs.browser.lock().unwrap();
+    if ptr_raw == 0 {
+        return;
+    }
+    unsafe {
+        let b = ptr_raw as *mut sys::cef_browser_t;
+        if let Some(get_host) = (*b).get_host {
+            let host = get_host(b);
+            if !host.is_null() {
+                if let Some(f) = (*host).ime_cancel_composition {
+                    f(host);
+                }
+                cef_release(host);
+            }
+        }
+    }
+}
+
 fn map_gdk_vk(kv: gdk::Key) -> c_int {
     if let Some(ch) = kv.to_unicode() {
         if ch.is_ascii_alphanumeric() {
@@ -472,19 +629,53 @@ fn map_gdk_vk(kv: gdk::Key) -> c_int {
     }
     match kv {
         gdk::Key::BackSpace => 0x08,
-        gdk::Key::Tab => 0x09,
+        gdk::Key::Tab | gdk::Key::ISO_Left_Tab => 0x09,
         gdk::Key::Return | gdk::Key::KP_Enter => 0x0D,
         gdk::Key::Escape => 0x1B,
-        gdk::Key::space => 0x20,
-        gdk::Key::Page_Up => 0x21,
-        gdk::Key::Page_Down => 0x22,
-        gdk::Key::End => 0x23,
-        gdk::Key::Home => 0x24,
-        gdk::Key::Left => 0x25,
-        gdk::Key::Up => 0x26,
-        gdk::Key::Right => 0x27,
-        gdk::Key::Down => 0x28,
-        gdk::Key::Delete => 0x2E,
+        gdk::Key::space | gdk::Key::KP_Space => 0x20,
+        gdk::Key::Page_Up | gdk::Key::KP_Page_Up => 0x21,
+        gdk::Key::Page_Down | gdk::Key::KP_Page_Down => 0x22,
+        gdk::Key::End | gdk::Key::KP_End => 0x23,
+        gdk::Key::Home | gdk::Key::KP_Home => 0x24,
+        gdk::Key::Left | gdk::Key::KP_Left => 0x25,
+        gdk::Key::Up | gdk::Key::KP_Up => 0x26,
+        gdk::Key::Right | gdk::Key::KP_Right => 0x27,
+        gdk::Key::Down | gdk::Key::KP_Down => 0x28,
+        gdk::Key::Insert | gdk::Key::KP_Insert => 0x2D,
+        gdk::Key::Delete | gdk::Key::KP_Delete => 0x2E,
+        gdk::Key::KP_0 => 0x60,
+        gdk::Key::KP_1 => 0x61,
+        gdk::Key::KP_2 => 0x62,
+        gdk::Key::KP_3 => 0x63,
+        gdk::Key::KP_4 => 0x64,
+        gdk::Key::KP_5 => 0x65,
+        gdk::Key::KP_6 => 0x66,
+        gdk::Key::KP_7 => 0x67,
+        gdk::Key::KP_8 => 0x68,
+        gdk::Key::KP_9 => 0x69,
+        gdk::Key::F1 => 0x70,
+        gdk::Key::F2 => 0x71,
+        gdk::Key::F3 => 0x72,
+        gdk::Key::F4 => 0x73,
+        gdk::Key::F5 => 0x74,
+        gdk::Key::F6 => 0x75,
+        gdk::Key::F7 => 0x76,
+        gdk::Key::F8 => 0x77,
+        gdk::Key::F9 => 0x78,
+        gdk::Key::F10 => 0x79,
+        gdk::Key::F11 => 0x7A,
+        gdk::Key::F12 => 0x7B,
+        gdk::Key::semicolon | gdk::Key::colon => 0xBA,
+        gdk::Key::equal | gdk::Key::plus | gdk::Key::KP_Add => 0xBB,
+        gdk::Key::comma | gdk::Key::less => 0xBC,
+        gdk::Key::minus | gdk::Key::underscore | gdk::Key::KP_Subtract => 0xBD,
+        gdk::Key::period | gdk::Key::greater => 0xBE,
+        gdk::Key::slash | gdk::Key::question => 0xBF,
+        gdk::Key::grave | gdk::Key::asciitilde => 0xC0,
+        gdk::Key::bracketleft | gdk::Key::braceleft => 0xDB,
+        gdk::Key::backslash | gdk::Key::bar => 0xDC,
+        gdk::Key::bracketright | gdk::Key::braceright => 0xDD,
+        gdk::Key::apostrophe | gdk::Key::quotedbl => 0xDE,
         _ => 0,
     }
 }

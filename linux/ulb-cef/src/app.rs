@@ -6,6 +6,7 @@ use std::os::raw::{c_char, c_int};
 use std::path::PathBuf;
 use std::ptr;
 use std::sync::{Arc, Mutex};
+use ulb_core::omarchy_theme::omarchy_software_rendering_active;
 
 /// Startup configuration for initializing Chromium/CEF dynamically from Arch system `/usr/lib/cef`.
 pub struct CefConfig {
@@ -14,6 +15,7 @@ pub struct CefConfig {
     pub user_agent: String,
     pub socks_port: u16,
     pub fail_closed: bool,
+    pub hardware_acceleration: bool,
     pub rpc: RpcCallback,
 }
 
@@ -23,6 +25,7 @@ struct AppState {
     extension_dirs: Vec<PathBuf>,
     socks_port: u16,
     fail_closed: bool,
+    hardware_acceleration: bool,
 }
 
 /// Registers the exact C API version with `libcef.so` (required at start of every process).
@@ -64,6 +67,7 @@ pub fn try_execute_subprocess() -> Option<i32> {
         extension_dirs: Vec::new(),
         socks_port: 0,
         fail_closed: false,
+        hardware_acceleration: true,
     });
     let code = unsafe { sys::cef_execute_process(&main_args, app, ptr::null_mut()) };
     if code >= 0 {
@@ -110,6 +114,11 @@ unsafe extern "C" fn on_before_command_line(
     append_kv("disable-blink-features", "AutomationControlled");
     append_kv("disable-features", "HardwareMediaKeyHandling");
     append_kv("autoplay-policy", "no-user-gesture-required");
+
+    if !state.hardware_acceleration || omarchy_software_rendering_active() {
+        append_switch("disable-gpu");
+        append_switch("disable-gpu-compositing");
+    }
 
     if !state.user_agent.is_empty() {
         append_kv("user-agent", &state.user_agent);
@@ -191,6 +200,7 @@ impl CefRuntime {
             extension_dirs: cfg.extension_dirs.clone(),
             socks_port: cfg.socks_port,
             fail_closed: cfg.fail_closed,
+            hardware_acceleration: cfg.hardware_acceleration,
         });
 
         let ok = unsafe { sys::cef_initialize(&main_args, &settings, app, ptr::null_mut()) };

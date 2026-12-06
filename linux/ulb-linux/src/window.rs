@@ -27,6 +27,9 @@ use ulb_core::extensions_store::ExtensionsStore;
 use ulb_core::internal_pages::internal_url;
 use ulb_core::library::{Library, BOOKMARKS_FOLDER, FAVORITES_FOLDER};
 use ulb_core::line_store::LineStore;
+use ulb_core::omarchy_theme::{
+    read_theme_generation_token, ToolbarPalette,
+};
 use ulb_core::ui_bridge::{dispatch_rpc, BridgeContext, SideEffect, TabView};
 use ulb_core::user_agent::build_macos_edge_user_agent;
 use ulb_core::user_scripts::UserScriptStore;
@@ -119,6 +122,9 @@ struct AppState {
     address_focused: bool,
     traffic_hover: bool,
     hover: HitResult,
+    palette: ToolbarPalette,
+    theme_token: String,
+    theme_poll_ticks: u32,
     _session: SessionDir,
     _ipc: Option<IpcGuard>,
     session_path_str: String,
@@ -262,6 +268,7 @@ pub struct BrowserWindow {
     content_stack: Stack,
     toast_label: Label,
     menu_popover: PopoverMenu,
+    theme_css: gtk4::CssProvider,
     layout: RefCell<ToolbarLayout>,
     cef_runtime: RefCell<Option<CefRuntime>>,
     state: Rc<RefCell<AppState>>,
@@ -341,6 +348,7 @@ pub fn run_browser(
     let ua_for_cef = init_policy.user_agent_string.clone();
     let fail_closed = host_stores.config.settings.warp_fail_closed;
     let warp_enabled = host_stores.config.settings.warp_enabled;
+    let hardware_acceleration = host_stores.config.settings.hardware_acceleration;
     let stores = Arc::new(Mutex::new(host_stores));
     let policy = Arc::new(Mutex::new(init_policy));
 
@@ -405,6 +413,7 @@ pub fn run_browser(
         user_agent: ua_for_cef,
         socks_port: initial_socks_port,
         fail_closed: warp_enabled && fail_closed,
+        hardware_acceleration,
         rpc: rpc_cb,
     }) {
         Ok(rt) => {
@@ -422,6 +431,8 @@ pub fn run_browser(
         Err(e) => (None, e),
     };
 
+    let palette = ToolbarPalette::load_active();
+    let theme_token = read_theme_generation_token();
     let session_path_str = session.path().display().to_string();
     let app_state = AppState {
         stores,
@@ -443,6 +454,9 @@ pub fn run_browser(
         address_focused: false,
         traffic_hover: false,
         hover: HitResult::default(),
+        palette: palette.clone(),
+        theme_token,
+        theme_poll_ticks: 0,
         session_path_str,
         _session: session,
         _ipc: ipc_guard,
@@ -467,9 +481,19 @@ pub fn run_browser(
     toolbar.set_content_height(TOPBAR_HEIGHT as i32);
     toolbar.set_hexpand(true);
 
+    let theme_css = gtk4::CssProvider::new();
+    if let Some(display) = gdk::Display::default() {
+        gtk4::style_context_add_provider_for_display(
+            &display,
+            &theme_css,
+            gtk4::STYLE_PROVIDER_PRIORITY_APPLICATION,
+        );
+    }
+
     let address_entry = Entry::builder()
         .visible(false)
         .has_frame(false)
+        .css_classes(["ulb-address-entry"])
         .placeholder_text("搜索或输入网站名称")
         .build();
     address_entry.set_halign(gtk4::Align::Start);
@@ -486,6 +510,7 @@ pub fn run_browser(
         .margin_end(12)
         .margin_top(6)
         .margin_bottom(6)
+        .css_classes(["ulb-find-bar"])
         .visible(false)
         .build();
     let find_entry = Entry::builder().placeholder_text("在页面中查找…").hexpand(true).build();
@@ -543,11 +568,13 @@ pub fn run_browser(
         content_stack,
         toast_label,
         menu_popover,
+        theme_css,
         layout: RefCell::new(ToolbarLayout::default()),
         cef_runtime: RefCell::new(cef_runtime),
         state: Rc::clone(&state),
     });
 
+    bw.apply_theme_css(&palette);
     bw.install_actions();
     bw.connect_events(&find_prev, &find_next, &find_done);
 
@@ -685,6 +712,22 @@ impl BrowserWindow {
         let mut need_redraw = false;
 
         {
+            {
+                let mut st = self.state.borrow_mut();
+                st.theme_poll_ticks = st.theme_poll_ticks.wrapping_add(1);
+                if st.theme_poll_ticks.is_multiple_of(32) {
+                    let latest = read_theme_generation_token();
+                    if latest != st.theme_token {
+                        st.theme_token = latest;
+                        st.palette = ToolbarPalette::load_active();
+                        let pal = st.palette.clone();
+                        drop(st);
+                        self.apply_theme_css(&pal);
+                        need_redraw = true;
+                    }
+                }
+            }
+
             let mut st = self.state.borrow_mut();
 
             if let Some(ref sup) = st.warp_sup {
@@ -896,7 +939,10 @@ impl BrowserWindow {
             SideEffect::ReloadExtensionsRuntime => {
                 self.show_toast("扩展列表已更新，将在下次启动时应用到 Chromium");
             }
-            SideEffect::CloseOverview | SideEffect::ExitReader | SideEffect::NewPrivateWindow => {}
+            SideEffect::NewPrivateWindow => {
+                self.spawn_private_window();
+            }
+            SideEffect::CloseOverview | SideEffect::ExitReader => {}
         }
     }
 
@@ -1126,7 +1172,8 @@ impl BrowserWindow {
 
         add("new-tab", Box::new(|bw| { let u = bw.state.borrow().home_url(); bw.new_tab(&u, true); }));
         add("new-window", Box::new(|bw| { let u = bw.state.borrow().home_url(); bw.new_tab(&u, true); }));
-        add("new-private", Box::new(|bw| bw.show_toast("可通过 --private 参数启动无痕窗口")));
+        add("new-private", Box::new(|bw| bw.spawn_private_window()));
+        add("toggle-reader", Box::new(|bw| bw.toggle_reader()));
         add("bookmarks", Box::new(|bw| bw.new_tab(&internal_url("bookmarks.html"), true)));
         add("history", Box::new(|bw| bw.new_tab(&internal_url("history.html"), true)));
         add("reading-list", Box::new(|bw| bw.new_tab(&internal_url("bookmarks.html#reading"), true)));
@@ -1139,11 +1186,7 @@ impl BrowserWindow {
             let tmp = bw.state.borrow().session_path_str.clone();
             bw.show_toast(&format!("UltraLightBrowser · Omarchy CEF 156 ({tmp})"));
         }));
-        add("toggle-sidebar", Box::new(|bw| {
-            let vis = { let mut st = bw.state.borrow_mut(); st.sidebar_visible = !st.sidebar_visible; st.sidebar_visible };
-            bw.sidebar_panel.set_visible(vis);
-            bw.toolbar.queue_draw();
-        }));
+        add("toggle-sidebar", Box::new(|bw| bw.toggle_sidebar()));
         add("find", Box::new(|bw| {
             bw.state.borrow_mut().find_visible = true;
             bw.find_bar.set_visible(true);
@@ -1275,18 +1318,7 @@ impl BrowserWindow {
         }));
         add("add-bookmark", Box::new(|bw| bw.bookmark_active(BOOKMARKS_FOLDER, "已添加书签")));
         add("add-favorite", Box::new(|bw| bw.bookmark_active(FAVORITES_FOLDER, "已添加到个人收藏")));
-        add("add-reading", Box::new(|bw| {
-            {
-                let st = bw.state.borrow();
-                let id = st.active_id;
-                if let Some((title, url)) = st.tabs.iter().find(|t| t.state.id == id).map(|t| (t.state.title.clone(), t.state.url.clone())) {
-                    let mut host = st.stores.lock().unwrap();
-                    host.library.add_reading(&title, &url, now_epoch_ms());
-                    let _ = host.library.save();
-                }
-            }
-            bw.show_toast("已添加到阅读列表");
-        }));
+        add("add-reading", Box::new(|bw| bw.add_active_to_reading()));
         add("tab-ctx-reload", Box::new(|bw| {
             let mut st = bw.state.borrow_mut();
             let tid = st.ctx_tab_id;
@@ -1310,12 +1342,172 @@ impl BrowserWindow {
             bw.toolbar.queue_draw();
         }));
         add("tab-ctx-close", Box::new(|bw| { let tid = bw.state.borrow().ctx_tab_id; bw.close_tab(tid); }));
+        add("tab-ctx-close-others", Box::new(|bw| {
+            let keep_id = bw.state.borrow().ctx_tab_id;
+            bw.close_other_tabs(keep_id);
+        }));
         add("reopen-tab", Box::new(|bw| {
             let last = bw.state.borrow_mut().closed_urls.pop();
             if let Some(u) = last { bw.new_tab(&u, true); }
         }));
 
         self.window.insert_action_group("win", Some(&group));
+    }
+
+    fn apply_theme_css(self: &Rc<Self>, pal: &ToolbarPalette) {
+        let css = format!(
+            ".ulb-address-entry {{ background: transparent; color: {}; caret-color: {}; }} \
+             .ulb-find-bar {{ background: {}; color: {}; border-bottom: 1px solid {}; padding: 4px 8px; }}",
+            pal.text.to_css_hex(),
+            pal.accent.to_css_hex(),
+            pal.bar_bottom.to_css_hex(),
+            pal.text.to_css_hex(),
+            pal.border.to_css_hex(),
+        );
+        self.theme_css.load_from_data(&css);
+    }
+
+    fn spawn_private_window(self: &Rc<Self>) {
+        match std::env::current_exe().and_then(|exe| {
+            std::process::Command::new(exe)
+                .arg("--private")
+                .stdin(std::process::Stdio::null())
+                .stdout(std::process::Stdio::null())
+                .stderr(std::process::Stdio::null())
+                .spawn()
+        }) {
+            Ok(_) => self.show_toast("已启动无痕浏览窗口"),
+            Err(_) => self.show_toast("无法启动无痕浏览窗口"),
+        }
+    }
+
+    fn toggle_reader(self: &Rc<Self>) {
+        let (is_reader, source_url, is_web) = {
+            let st = self.state.borrow();
+            let Some(t) = st.tabs.iter().find(|t| t.state.id == st.active_id) else {
+                return;
+            };
+            let web = t.state.url.starts_with("http") && !t.state.url.contains(".internal");
+            (!t.state.reader_source.is_empty(), t.state.reader_source.clone(), web)
+        };
+        if is_reader && !source_url.is_empty() {
+            let mut st = self.state.borrow_mut();
+            let id = st.active_id;
+            if let Some(t) = st.tabs.iter_mut().find(|t| t.state.id == id) {
+                t.state.reader_source.clear();
+                t.state.url = source_url.clone();
+                t.engine.navigate(&source_url);
+            }
+            drop(st);
+            self.toolbar.queue_draw();
+        } else if is_web {
+            self.new_tab(&internal_url("reader.html"), true);
+        } else {
+            self.show_toast("当前页面不支持阅读器模式");
+        }
+    }
+
+    fn close_other_tabs(self: &Rc<Self>, keep_id: u64) {
+        let removed_widgets: Vec<Widget> = {
+            let mut st = self.state.borrow_mut();
+            if !st.tabs.iter().any(|t| t.state.id == keep_id) {
+                return;
+            }
+            let mut kept = Vec::new();
+            let mut widgets = Vec::new();
+            let mut closed = Vec::new();
+            for item in st.tabs.drain(..) {
+                if item.state.id == keep_id {
+                    kept.push(item);
+                } else {
+                    if !item.state.url.is_empty() {
+                        closed.push(item.state.url.clone());
+                    }
+                    widgets.push(item.engine.widget());
+                }
+            }
+            st.tabs = kept;
+            st.closed_urls.extend(closed);
+            st.active_id = keep_id;
+            st.sync_stores_tabs();
+            widgets
+        };
+        for w in removed_widgets {
+            self.content_stack.remove(&w);
+        }
+        self.content_stack.set_visible_child_name(&format!("tab-{keep_id}"));
+        self.toolbar.queue_draw();
+    }
+
+    fn switch_tab_by_offset(self: &Rc<Self>, delta: isize) {
+        let target_id = {
+            let st = self.state.borrow();
+            if st.tabs.len() <= 1 {
+                return;
+            }
+            let Some(pos) = st.tabs.iter().position(|t| t.state.id == st.active_id) else {
+                return;
+            };
+            let len = st.tabs.len() as isize;
+            let next = ((pos as isize + delta).rem_euclid(len)) as usize;
+            st.tabs[next].state.id
+        };
+        self.activate_tab(target_id);
+    }
+
+    fn switch_tab_by_index(self: &Rc<Self>, one_based: usize) {
+        let target_id = {
+            let st = self.state.borrow();
+            if st.tabs.is_empty() {
+                return;
+            }
+            let idx = if one_based == 9 {
+                st.tabs.len() - 1
+            } else {
+                (one_based - 1).min(st.tabs.len() - 1)
+            };
+            st.tabs[idx].state.id
+        };
+        self.activate_tab(target_id);
+    }
+
+    fn toggle_sidebar(self: &Rc<Self>) {
+        let vis = {
+            let mut st = self.state.borrow_mut();
+            st.sidebar_visible = !st.sidebar_visible;
+            st.sidebar_visible
+        };
+        if vis && self.sidebar_engine.borrow().is_none() {
+            let st = self.state.borrow();
+            if st.cef_active {
+                let view = CefEngine::new(&internal_url("sidebar.html"), Arc::clone(&st.policy));
+                self.sidebar_panel.append(&view.widget());
+                *self.sidebar_engine.borrow_mut() = Some(Box::new(view));
+            } else if self.sidebar_panel.first_child().is_none() {
+                self.sidebar_panel
+                    .append(&Label::builder().label("边栏 · 收藏与标签组").build());
+            }
+        }
+        self.sidebar_panel.set_visible(vis);
+        self.toolbar.queue_draw();
+    }
+
+    fn add_active_to_reading(self: &Rc<Self>) {
+        {
+            let st = self.state.borrow();
+            let id = st.active_id;
+            if let Some((title, url)) = st
+                .tabs
+                .iter()
+                .find(|t| t.state.id == id)
+                .map(|t| (t.state.title.clone(), t.state.url.clone()))
+            {
+                let mut host = st.stores.lock().unwrap();
+                host.library.add_reading(&title, &url, now_epoch_ms());
+                let _ = host.library.save();
+            }
+        }
+        self.show_toast("已添加到阅读列表");
     }
 
     fn set_ua(self: &Rc<Self>, profile: &str) {
@@ -1378,6 +1570,7 @@ impl BrowserWindow {
                 window_active: true,
                 traffic_hover: st.traffic_hover,
                 hover: st.hover,
+                palette: &st.palette,
             };
             paint_toolbar(cr, &p);
             *bw_draw.layout.borrow_mut() = layout;
@@ -1445,25 +1638,7 @@ impl BrowserWindow {
                         bw_click.window.maximize();
                     }
                 }
-                HitKind::Sidebar => {
-                    let vis = {
-                        let mut st = bw_click.state.borrow_mut();
-                        st.sidebar_visible = !st.sidebar_visible;
-                        st.sidebar_visible
-                    };
-                    if vis && bw_click.sidebar_engine.borrow().is_none() {
-                        let st = bw_click.state.borrow();
-                        if st.cef_active {
-                            let view = CefEngine::new(&internal_url("sidebar.html"), Arc::clone(&st.policy));
-                            bw_click.sidebar_panel.append(&view.widget());
-                            *bw_click.sidebar_engine.borrow_mut() = Some(Box::new(view));
-                        } else if bw_click.sidebar_panel.first_child().is_none() {
-                            bw_click.sidebar_panel.append(&Label::builder().label("边栏 · 收藏与标签组").build());
-                        }
-                    }
-                    bw_click.sidebar_panel.set_visible(vis);
-                    bw_click.toolbar.queue_draw();
-                }
+                HitKind::Sidebar => bw_click.toggle_sidebar(),
                 HitKind::Back => {
                     let mut st = bw_click.state.borrow_mut();
                     let id = st.active_id;
@@ -1514,7 +1689,8 @@ impl BrowserWindow {
                         }
                     }
                 }
-                HitKind::Overflow | HitKind::Reader | HitKind::None => {}
+                HitKind::Reader => bw_click.toggle_reader(),
+                HitKind::Overflow | HitKind::None => {}
             }
         });
         self.toolbar.add_controller(click);
@@ -1571,14 +1747,43 @@ impl BrowserWindow {
             }
             let ctrl = mods.contains(gdk::ModifierType::CONTROL_MASK);
             let shift = mods.contains(gdk::ModifierType::SHIFT_MASK);
+            if ctrl && shift && key == gdk::Key::T {
+                let last = bw_key.state.borrow_mut().closed_urls.pop();
+                if let Some(u) = last { bw_key.new_tab(&u, true); }
+                return glib::Propagation::Stop;
+            }
+            if ctrl && shift && key == gdk::Key::N {
+                bw_key.spawn_private_window();
+                return glib::Propagation::Stop;
+            }
+            if ctrl && shift && key == gdk::Key::B {
+                bw_key.new_tab(&internal_url("bookmarks.html"), true);
+                return glib::Propagation::Stop;
+            }
+            if ctrl && shift && key == gdk::Key::L {
+                bw_key.toggle_sidebar();
+                return glib::Propagation::Stop;
+            }
+            if ctrl && shift && matches!(key, gdk::Key::backslash | gdk::Key::bar) {
+                bw_key.new_tab(&internal_url("overview.html"), true);
+                return glib::Propagation::Stop;
+            }
+            if ctrl && shift && key == gdk::Key::D {
+                bw_key.add_active_to_reading();
+                return glib::Propagation::Stop;
+            }
+            if ctrl && shift && key == gdk::Key::R {
+                bw_key.toggle_reader();
+                return glib::Propagation::Stop;
+            }
             if ctrl && key == gdk::Key::t {
                 let u = bw_key.state.borrow().home_url();
                 bw_key.new_tab(&u, true);
                 return glib::Propagation::Stop;
             }
-            if ctrl && shift && key == gdk::Key::T {
-                let last = bw_key.state.borrow_mut().closed_urls.pop();
-                if let Some(u) = last { bw_key.new_tab(&u, true); }
+            if ctrl && key == gdk::Key::n {
+                let u = bw_key.state.borrow().home_url();
+                bw_key.new_tab(&u, true);
                 return glib::Propagation::Stop;
             }
             if ctrl && key == gdk::Key::w {
@@ -1589,6 +1794,52 @@ impl BrowserWindow {
             if ctrl && key == gdk::Key::l {
                 bw_key.begin_address_edit();
                 return glib::Propagation::Stop;
+            }
+            if ctrl && key == gdk::Key::h {
+                bw_key.new_tab(&internal_url("history.html"), true);
+                return glib::Propagation::Stop;
+            }
+            if ctrl && key == gdk::Key::d {
+                bw_key.bookmark_active(BOOKMARKS_FOLDER, "已添加书签");
+                return glib::Propagation::Stop;
+            }
+            if ctrl && key == gdk::Key::comma {
+                bw_key.new_tab(&internal_url("settings.html"), true);
+                return glib::Propagation::Stop;
+            }
+            if ctrl && matches!(key, gdk::Key::_0 | gdk::Key::KP_0) {
+                bw_key.set_zoom(1.0);
+                return glib::Propagation::Stop;
+            }
+            if ctrl && matches!(key, gdk::Key::equal | gdk::Key::plus | gdk::Key::KP_Add) {
+                bw_key.adjust_zoom(0.1);
+                return glib::Propagation::Stop;
+            }
+            if ctrl && matches!(key, gdk::Key::minus | gdk::Key::KP_Subtract) {
+                bw_key.adjust_zoom(-0.1);
+                return glib::Propagation::Stop;
+            }
+            if ctrl && matches!(key, gdk::Key::Tab | gdk::Key::ISO_Left_Tab) {
+                bw_key.switch_tab_by_offset(if shift { -1 } else { 1 });
+                return glib::Propagation::Stop;
+            }
+            if ctrl && !shift {
+                let tab_idx = match key {
+                    gdk::Key::_1 => Some(1),
+                    gdk::Key::_2 => Some(2),
+                    gdk::Key::_3 => Some(3),
+                    gdk::Key::_4 => Some(4),
+                    gdk::Key::_5 => Some(5),
+                    gdk::Key::_6 => Some(6),
+                    gdk::Key::_7 => Some(7),
+                    gdk::Key::_8 => Some(8),
+                    gdk::Key::_9 => Some(9),
+                    _ => None,
+                };
+                if let Some(n) = tab_idx {
+                    bw_key.switch_tab_by_index(n);
+                    return glib::Propagation::Stop;
+                }
             }
             if ctrl && key == gdk::Key::f {
                 bw_key.state.borrow_mut().find_visible = true;

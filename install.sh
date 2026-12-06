@@ -105,7 +105,7 @@ if command -v ulb-linux >/dev/null 2>&1; then
   echo
   info "现在可以直接运行：ulb-linux（或从应用启动器打开 UltraLightBrowser）"
   if command -v omarchy >/dev/null 2>&1; then
-    info "设为 Omarchy 默认浏览器：omarchy default browser ultralightbrowser.desktop"
+    info "设为 Omarchy 默认浏览器：env -u BROWSER XDG_CURRENT_DESKTOP= xdg-settings set default-web-browser ultralightbrowser.desktop"
   fi
   info "卸载命令：sudo pacman -R ultralightbrowser-git"
 else

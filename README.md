@@ -31,7 +31,11 @@ curl -fsSL https://raw.githubusercontent.com/Freecode100Year/UltraLightBrowser-O
 - **默认兼容 `mise` / `rustup` / 系统 `pacman` 工具链**（本机已有 `cargo` 与 `go` 时不会重复安装）。
 - **默认主页、启动页和新标签页**均打开 `https://freedom8964.com/`；已有自定义设置会保留。
 - **不打包 300MB+ 冗余内核**：动态链接 Arch 官方 `extra/cef`（`/usr/lib/cef/libcef.so`），随系统滚更获得安全更新。
-- **启动**：终端执行 `ulb-linux`（无痕模式 `ulb-linux --private` / `--incognito`），或直接从 Omarchy 应用启动器（`Super + Space`）打开 **UltraLightBrowser**；如需设为默认浏览器可运行 `omarchy default browser ultralightbrowser.desktop`。
+- **启动**：终端执行 `ulb-linux`（无痕模式 `ulb-linux --private` / `--incognito`），或直接从 Omarchy 应用启动器（`Super + Space`）打开 **UltraLightBrowser**；如需设为默认浏览器可运行 `env -u BROWSER XDG_CURRENT_DESKTOP= xdg-settings set default-web-browser ultralightbrowser.desktop`（设为默认后，Omarchy 的 `Super + Shift + Return` 与 `Super + Shift + Alt + B` 会直接调用本浏览器）。
+- **Omarchy 4.6 深度集成**：
+  - 实时跟随 `~/.local/state/omarchy/current/theme/colors.toml` 主题色板（支持深色与浅色主题，`Super + Ctrl + T` 切换后工具栏自动刷新）。
+  - 页面内嵌 GTK4 `IMMulticontext` 绑定 CEF 输入法协议，支持 `omarchy-ime` / `fcitx5`（`Super + I`）在网页输入框内直接中文输入。
+  - 自动检测 Omarchy 4.6 `omarchy-software-rendering` 标记或配置开关，必要时自动回退 CEF 软渲染。
 - **卸载**：
   ```bash
   sudo pacman -R ultralightbrowser-git

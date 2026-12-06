@@ -4,6 +4,7 @@ use gtk4::cairo::{self, Context};
 use std::f64::consts::PI;
 use ulb_core::internal_pages::{is_internal_url, page_name};
 use ulb_core::library::Library;
+use ulb_core::omarchy_theme::ToolbarPalette;
 use ulb_core::util::now_epoch_ms;
 
 pub const TOPBAR_HEIGHT: f64 = 46.0;
@@ -445,25 +446,27 @@ pub struct PaintParams<'a> {
     pub window_active: bool,
     pub traffic_hover: bool,
     pub hover: HitResult,
+    pub palette: &'a ToolbarPalette,
 }
 
 pub fn paint_toolbar(cr: &Context, p: &PaintParams<'_>) {
     let w = p.layout.width;
     let h = TOPBAR_HEIGHT;
+    let pal = p.palette;
 
     let grad = cairo::LinearGradient::new(0.0, 0.0, 0.0, h);
     if p.private_mode {
-        grad.add_color_stop_rgb(0.0, 40.0 / 255.0, 34.0 / 255.0, 52.0 / 255.0);
-        grad.add_color_stop_rgb(1.0, 32.0 / 255.0, 27.0 / 255.0, 43.0 / 255.0);
+        grad.add_color_stop_rgb(0.0, pal.private_top.r, pal.private_top.g, pal.private_top.b);
+        grad.add_color_stop_rgb(1.0, pal.private_bottom.r, pal.private_bottom.g, pal.private_bottom.b);
     } else {
-        grad.add_color_stop_rgb(0.0, 44.0 / 255.0, 46.0 / 255.0, 52.0 / 255.0);
-        grad.add_color_stop_rgb(1.0, 38.0 / 255.0, 40.0 / 255.0, 45.0 / 255.0);
+        grad.add_color_stop_rgb(0.0, pal.bar_top.r, pal.bar_top.g, pal.bar_top.b);
+        grad.add_color_stop_rgb(1.0, pal.bar_bottom.r, pal.bar_bottom.g, pal.bar_bottom.b);
     }
     let _ = cr.set_source(&grad);
     cr.rectangle(0.0, 0.0, w, h);
     let _ = cr.fill();
 
-    cr.set_source_rgb(21.0 / 255.0, 22.0 / 255.0, 26.0 / 255.0);
+    cr.set_source_rgb(pal.border.r, pal.border.g, pal.border.b);
     cr.set_line_width(1.0);
     cr.move_to(0.0, h - 0.5);
     cr.line_to(w, h - 0.5);
@@ -478,7 +481,7 @@ pub fn paint_toolbar(cr: &Context, p: &PaintParams<'_>) {
     ];
     for (rc, rgb, kind) in lights {
         let c = if !lit {
-            (78.0 / 255.0, 78.0 / 255.0, 84.0 / 255.0)
+            (pal.text_muted.r, pal.text_muted.g, pal.text_muted.b)
         } else {
             rgb
         };
@@ -518,12 +521,12 @@ pub fn paint_toolbar(cr: &Context, p: &PaintParams<'_>) {
     let draw_btn = |rc: Rect, icon: IconKind, kind: HitKind, enabled: bool, on: bool| {
         let hover = enabled && p.hover.kind == kind;
         if hover || on {
-            fill_round(cr, rc, 6.0, (58.0 / 255.0, 61.0 / 255.0, 68.0 / 255.0, 1.0));
+            fill_round(cr, rc, 6.0, pal.btn_hover.rgba(1.0));
         }
         let col = if enabled {
-            (200.0 / 255.0, 202.0 / 255.0, 208.0 / 255.0, 1.0)
+            pal.text.rgba(0.90)
         } else {
-            (200.0 / 255.0, 202.0 / 255.0, 208.0 / 255.0, 0.35)
+            pal.text_muted.rgba(0.38)
         };
         let sz = 17.0;
         draw_icon(cr, icon, rc.x + (rc.w - sz) / 2.0, rc.y + (rc.h - sz) / 2.0, sz, col);
@@ -538,8 +541,8 @@ pub fn paint_toolbar(cr: &Context, p: &PaintParams<'_>) {
     draw_btn(p.layout.menu_btn, IconKind::More, HitKind::Menu, true, false);
 
     if p.private_mode {
-        fill_round(cr, p.layout.private_badge, 11.0, (92.0 / 255.0, 62.0 / 255.0, 150.0 / 255.0, 1.0));
-        draw_centered_text(cr, p.layout.private_badge, "无痕浏览", 11.5, (0.94, 0.92, 1.0, 1.0), true);
+        fill_round(cr, p.layout.private_badge, 11.0, pal.private_badge.rgba(1.0));
+        draw_centered_text(cr, p.layout.private_badge, "无痕浏览", 11.5, (0.96, 0.94, 1.0, 1.0), true);
     }
 
     // Tabs + active capsule
@@ -553,16 +556,16 @@ pub fn paint_toolbar(cr: &Context, p: &PaintParams<'_>) {
 
         if is_active {
             let fill = if p.address_focused {
-                (30.0 / 255.0, 32.0 / 255.0, 37.0 / 255.0, 1.0)
+                pal.active_pill_focused.rgba(1.0)
             } else if p.private_mode {
-                (58.0 / 255.0, 50.0 / 255.0, 74.0 / 255.0, 1.0)
+                pal.active_pill_private.rgba(1.0)
             } else {
-                (59.0 / 255.0, 63.0 / 255.0, 71.0 / 255.0, 1.0)
+                pal.active_pill.rgba(1.0)
             };
             let stroke = if p.address_focused {
-                (61.0 / 255.0, 139.0 / 255.0, 253.0 / 255.0, 1.0)
+                pal.accent.rgba(1.0)
             } else {
-                (75.0 / 255.0, 79.0 / 255.0, 88.0 / 255.0, 1.0)
+                pal.active_stroke.rgba(1.0)
             };
             fill_round(cr, slot.rc, 8.0, fill);
             stroke_round(cr, slot.rc, 8.0, stroke, if p.address_focused { 1.6 } else { 1.0 });
@@ -575,15 +578,15 @@ pub fn paint_toolbar(cr: &Context, p: &PaintParams<'_>) {
                         cr,
                         p.layout.reader_btn,
                         5.0,
-                        if reader_on { (0.24, 0.44, 0.94, 0.35) } else { (1.0, 1.0, 1.0, 0.09) },
+                        if reader_on { pal.accent.rgba(0.28) } else { pal.text.rgba(0.09) },
                     );
                 }
                 let rcol = if reader_on {
-                    (0.47, 0.67, 1.0, 1.0)
+                    pal.accent.rgba(1.0)
                 } else if tab.reader_available {
-                    (0.78, 0.79, 0.82, 1.0)
+                    pal.text.rgba(0.85)
                 } else {
-                    (0.78, 0.79, 0.82, 0.28)
+                    pal.text_muted.rgba(0.35)
                 };
                 draw_icon(cr, IconKind::Reader, p.layout.reader_btn.x + 5.0, p.layout.reader_btn.y + 4.0, 16.0, rcol);
 
@@ -608,18 +611,18 @@ pub fn paint_toolbar(cr: &Context, p: &PaintParams<'_>) {
                 };
                 let secure = durl.starts_with("https://");
                 let text_col = if durl.is_empty() {
-                    (0.59, 0.60, 0.63, 1.0)
+                    pal.text_muted.rgba(0.95)
                 } else {
-                    (0.94, 0.94, 0.96, 1.0)
+                    pal.text.rgba(1.0)
                 };
                 let tb = p.layout.address_text;
                 if secure {
-                    draw_icon(cr, IconKind::Lock, tb.x + 4.0, tb.y + (tb.h - 13.0) / 2.0, 13.0, (0.60, 0.82, 0.54, 1.0));
+                    draw_icon(cr, IconKind::Lock, tb.x + 4.0, tb.y + (tb.h - 13.0) / 2.0, 13.0, pal.lock_green.rgba(1.0));
                 }
                 draw_centered_text(cr, tb, &label, 13.0, text_col, true);
 
                 if p.hover.kind == HitKind::Reload {
-                    fill_round(cr, p.layout.reload_btn, 5.0, (1.0, 1.0, 1.0, 0.09));
+                    fill_round(cr, p.layout.reload_btn, 5.0, pal.text.rgba(0.09));
                 }
                 draw_icon(
                     cr,
@@ -627,38 +630,38 @@ pub fn paint_toolbar(cr: &Context, p: &PaintParams<'_>) {
                     p.layout.reload_btn.x + 5.0,
                     p.layout.reload_btn.y + 4.0,
                     16.0,
-                    (0.67, 0.68, 0.71, 1.0),
+                    pal.text_muted.rgba(1.0),
                 );
             }
 
             if tab.loading {
                 let elapsed = (now_epoch_ms() - tab.load_started_ms).max(0) as f64;
                 let progress = 0.12 + 0.78 * (1.0 - (-elapsed / 2500.0).exp());
-                cr.set_source_rgb(61.0 / 255.0, 139.0 / 255.0, 253.0 / 255.0);
+                cr.set_source_rgb(pal.accent.r, pal.accent.g, pal.accent.b);
                 cr.rectangle(slot.rc.x + 6.0, slot.rc.bottom() - 2.0, (slot.rc.w - 12.0) * progress, 2.0);
                 let _ = cr.fill();
             }
         } else {
             let bg = if hover {
-                (56.0 / 255.0, 59.0 / 255.0, 66.0 / 255.0, 1.0)
+                pal.inactive_pill_hover.rgba(1.0)
             } else if p.private_mode {
-                (44.0 / 255.0, 38.0 / 255.0, 56.0 / 255.0, 1.0)
+                pal.inactive_pill_private.rgba(1.0)
             } else {
-                (47.0 / 255.0, 50.0 / 255.0, 56.0 / 255.0, 1.0)
+                pal.inactive_pill.rgba(1.0)
             };
             fill_round(cr, slot.rc, 8.0, bg);
 
             if hover {
                 if p.hover.kind == HitKind::TabClose && p.hover.tab_id == slot.id {
-                    fill_round(cr, slot.close, 4.0, (1.0, 1.0, 1.0, 0.12));
+                    fill_round(cr, slot.close, 4.0, pal.text.rgba(0.12));
                 }
-                draw_icon(cr, IconKind::Close, slot.close.x + 4.0, slot.close.y + 4.0, 12.0, (0.82, 0.83, 0.85, 1.0));
+                draw_icon(cr, IconKind::Close, slot.close.x + 4.0, slot.close.y + 4.0, 12.0, pal.text.rgba(0.90));
             } else {
                 let badge = Rect { x: slot.close.x + 2.0, y: slot.close.y + 2.0, w: 16.0, h: 16.0 };
                 let badge_col = if is_internal_url(&tab.url) {
-                    (0.24, 0.44, 0.94, 1.0)
+                    pal.accent.rgba(1.0)
                 } else {
-                    (0.32, 0.48, 0.62, 1.0)
+                    pal.accent.mix(pal.text_muted, 0.45).rgba(1.0)
                 };
                 fill_round(cr, badge, 4.0, badge_col);
                 let ch = if is_internal_url(&tab.url) {
@@ -688,7 +691,7 @@ pub fn paint_toolbar(cr: &Context, p: &PaintParams<'_>) {
                     Rect { x: text_left, y: slot.rc.y, w: text_right - text_left, h: slot.rc.h },
                     title,
                     12.5,
-                    if hover { (0.93, 0.93, 0.94, 1.0) } else { (0.66, 0.67, 0.70, 1.0) },
+                    if hover { pal.text.rgba(1.0) } else { pal.text_muted.rgba(1.0) },
                     false,
                 );
             }
@@ -696,7 +699,7 @@ pub fn paint_toolbar(cr: &Context, p: &PaintParams<'_>) {
 
         if slot.audio.w > 0.0 && !(is_active && p.address_focused) {
             if p.hover.kind == HitKind::TabAudio && p.hover.tab_id == slot.id {
-                fill_round(cr, slot.audio, 4.0, (1.0, 1.0, 1.0, 0.12));
+                fill_round(cr, slot.audio, 4.0, pal.text.rgba(0.12));
             }
             draw_icon(
                 cr,
@@ -704,16 +707,16 @@ pub fn paint_toolbar(cr: &Context, p: &PaintParams<'_>) {
                 slot.audio.x + 3.0,
                 slot.audio.y + 3.0,
                 14.0,
-                (0.61, 0.76, 1.0, 1.0),
+                pal.accent.rgba(1.0),
             );
         }
     }
 
     if p.layout.overflow_count > 0 {
         let bg = if p.hover.kind == HitKind::Overflow {
-            (62.0 / 255.0, 66.0 / 255.0, 74.0 / 255.0, 1.0)
+            pal.btn_hover.rgba(1.0)
         } else {
-            (50.0 / 255.0, 53.0 / 255.0, 60.0 / 255.0, 1.0)
+            pal.inactive_pill.rgba(1.0)
         };
         fill_round(cr, p.layout.overflow, 7.0, bg);
         draw_centered_text(
@@ -721,7 +724,7 @@ pub fn paint_toolbar(cr: &Context, p: &PaintParams<'_>) {
             p.layout.overflow,
             &format!("+{}", p.layout.overflow_count),
             11.0,
-            (0.78, 0.79, 0.82, 1.0),
+            pal.text.rgba(0.85),
             true,
         );
     }

@@ -7,6 +7,7 @@ pub mod extensions_store;
 pub mod internal_pages;
 pub mod library;
 pub mod line_store;
+pub mod omarchy_theme;
 pub mod ui_bridge;
 pub mod user_agent;
 pub mod user_scripts;
