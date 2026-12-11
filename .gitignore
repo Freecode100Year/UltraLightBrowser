@@ -84,5 +84,6 @@ warp/bin/
 
 # Rust build artifacts
 rust/adblock/target/
+rust/ulb-ffi/target/
 linux/target/
 resources/f8964.pack

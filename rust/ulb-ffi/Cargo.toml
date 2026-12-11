@@ -1,0 +1,16 @@
+[package]
+name = "ulb_ffi"
+version = "0.1.0"
+edition = "2021"
+license = "MIT"
+
+# The single Rust static library linked into the Windows executable. It exposes a
+# small C ABI over `ulb-core` (the logic shared with the Linux port) and the
+# ad / tracker rules in `rust/adblock`.
+[lib]
+crate-type = ["staticlib", "rlib"]
+
+[dependencies]
+serde_json = "1"
+ulb-core = { path = "../../linux/ulb-core" }
+ulb_adblock = { path = "../adblock" }

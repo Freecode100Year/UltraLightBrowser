@@ -6,7 +6,8 @@ use std::fs;
 use std::path::{Path, PathBuf};
 
 pub const DEFAULT_MAC_PLATFORM_VERSION: &str = "27.2.0";
-pub const DEFAULT_HOME_URL: &str = "https://search.brave.com/?utm_source=freedom8964.com";
+pub const DEFAULT_HOME_URL: &str = "https://freedom8964.com/";
+const LEGACY_HOME_URL: &str = "https://search.brave.com/?utm_source=freedom8964.com";
 const MAX_RULES_PER_HOST: usize = 100;
 
 /// Migrates legacy default macOS platform version `"26.2.0"` to `"27.2.0"`.
@@ -16,10 +17,6 @@ pub fn migrate_mac_platform_version(version: &str) -> String {
     } else {
         version.to_string()
     }
-}
-
-pub fn is_default_home_url(url: &str) -> bool {
-    url == DEFAULT_HOME_URL
 }
 
 fn valid_mac_platform_version(v: &str) -> bool {
@@ -53,7 +50,6 @@ pub struct AppSettings {
     pub new_tab_page: String,
     pub search_engine: String,
     pub save_history: bool,
-    pub tab_suspend_minutes: i32,
     pub start_show_favorites: bool,
     pub start_show_reading: bool,
     pub start_background: String,
@@ -89,7 +85,6 @@ impl Default for AppSettings {
             new_tab_page: "home".to_string(),
             search_engine: "google".to_string(),
             save_history: true,
-            tab_suspend_minutes: 10,
             start_show_favorites: true,
             start_show_reading: true,
             start_background: "aurora".to_string(),
@@ -164,6 +159,11 @@ impl ConfigStore {
             if let Some(u) = get_str("startUrl") {
                 self.settings.start_url = u.to_string();
             }
+            if self.settings.start_url == LEGACY_HOME_URL
+                || self.settings.start_url == "https://www.google.com"
+            {
+                self.settings.start_url = DEFAULT_HOME_URL.to_string();
+            }
             if let Some(p) = get_str("userAgentProfile") {
                 self.settings.user_agent_profile = if p == "macos-edge" {
                     "macos-edge".to_string()
@@ -215,7 +215,6 @@ impl ConfigStore {
                 &["google", "brave", "bing", "duckduckgo", "startpage", "baidu"],
             );
             read_bool("saveHistory", &mut self.settings.save_history);
-            read_int("tabSuspendMinutes", &mut self.settings.tab_suspend_minutes, 0, 240);
             read_bool("startShowFavorites", &mut self.settings.start_show_favorites);
             read_bool("startShowReading", &mut self.settings.start_show_reading);
             read_choice(
@@ -237,9 +236,6 @@ impl ConfigStore {
             read_bool("useLine", &mut self.settings.use_line);
 
             if !s.contains_key("homeVersion") {
-                if self.settings.start_url == "https://www.google.com" {
-                    self.settings.start_url = DEFAULT_HOME_URL.to_string();
-                }
                 if self.settings.startup_page == "start" {
                     self.settings.startup_page = "home".to_string();
                 }
@@ -329,7 +325,7 @@ mod tests {
         // Legacy config migration
         fs::write(
             dir.join("config.json"),
-            r#"{"settings":{"startUrl":"https://www.google.com","startupPage":"start","newTabPage":"start","macPlatformVersion":"26.2.0","tabSuspendMinutes":999}}"#,
+            r#"{"settings":{"startUrl":"https://www.google.com","startupPage":"start","newTabPage":"start","macPlatformVersion":"26.2.0"}}"#,
         )
         .unwrap();
         cfg.load();
@@ -337,7 +333,6 @@ mod tests {
         assert_eq!(cfg.settings.startup_page, "home");
         assert_eq!(cfg.settings.new_tab_page, "home");
         assert_eq!(cfg.settings.mac_platform_version, "27.2.0");
-        assert_eq!(cfg.settings.tab_suspend_minutes, 10); // out-of-range rejected
 
         assert!(cfg.add_block_rule("example.com", ".banner"));
         assert!(!cfg.add_block_rule("example.com", ".banner"));

@@ -40,17 +40,19 @@ jobs:
           mkdir -p userscript-inject
           ./userscript-tests userscript-inject
           node tests/user_scripts_inject_test.cjs userscript-inject
-          g++ -std=c++20 -Wall -Wextra -Werror -Isrc tests/extension_package_test.cpp src/ExtensionPackage.cpp -o extension-tests
-          ./extension-tests
       - name: Install Rust toolchain
         uses: actions-rust-lang/setup-rust-toolchain@a188e68d0fd2bd36ad51dccb2b07ba6e75105f30 # v2.0.1
       - name: Test ad and tracker blocking rules
         run: |
           cargo test --manifest-path rust/adblock/Cargo.toml --locked
           cargo clippy --manifest-path rust/adblock/Cargo.toml --all-targets -- -D warnings
-          cargo build --release --manifest-path rust/adblock/Cargo.toml --locked
-          g++ -std=c++20 -Wall -Wextra -Werror -Isrc tests/adblock_rules_test.cpp src/AdBlockRules.cpp rust/adblock/target/release/libulb_adblock.a -ldl -lpthread -lm -o adblock-tests
+          cargo test --manifest-path rust/ulb-ffi/Cargo.toml --locked
+          cargo clippy --manifest-path rust/ulb-ffi/Cargo.toml --all-targets -- -D warnings
+          cargo build --release --manifest-path rust/ulb-ffi/Cargo.toml --locked
+          g++ -std=c++20 -Wall -Wextra -Werror -Isrc tests/adblock_rules_test.cpp src/AdBlockRules.cpp rust/ulb-ffi/target/release/libulb_ffi.a -ldl -lpthread -lm -o adblock-tests
           ./adblock-tests
+          g++ -std=c++20 -Wall -Wextra -Werror -Isrc tests/extension_package_test.cpp src/ExtensionPackage.cpp rust/ulb-ffi/target/release/libulb_ffi.a -ldl -lpthread -lm -o extension-tests
+          ./extension-tests
           node tests/adblock_scripts_test.cjs
       - name: Test Linux pure-Rust core crate
         run: |

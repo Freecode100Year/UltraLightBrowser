@@ -5,6 +5,7 @@ use chacha20poly1305::{ChaCha20Poly1305, Key, Nonce};
 use std::fs;
 use std::io::{BufRead, BufReader, Write};
 use std::net::TcpListener;
+#[cfg(unix)]
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 use std::process::{Child, ChildStdin, Command, Stdio};
@@ -102,6 +103,7 @@ fn load_or_create_key(key_path: &Path) -> Result<[u8; 32], String> {
     let mut key = [0u8; 32];
     getrandom::fill(&mut key).map_err(|e| format!("无法生成密钥: {e}"))?;
     write_file_atomic(key_path, &key).map_err(|e| format!("无法保存密钥: {e}"))?;
+    #[cfg(unix)]
     let _ = fs::set_permissions(key_path, fs::Permissions::from_mode(0o600));
     Ok(key)
 }
@@ -154,6 +156,7 @@ pub fn save_encrypted_lines(data_dir: &Path, store: &LineStore) -> Result<(), St
     out.extend_from_slice(&cipher_bytes);
     let dat_path = data_dir.join("lines.dat");
     write_file_atomic(&dat_path, &out).map_err(|e| format!("写入 lines.dat 失败: {e}"))?;
+    #[cfg(unix)]
     let _ = fs::set_permissions(&dat_path, fs::Permissions::from_mode(0o600));
     Ok(())
 }

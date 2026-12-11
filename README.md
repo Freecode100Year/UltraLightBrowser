@@ -5,21 +5,24 @@
 <h1 align="center">UltraLightBrowser</h1>
 
 <p align="center">
-  极简、轻量的 Windows 原生浏览器 · Win32 + C++20 + Microsoft Edge WebView2
+  极简、轻量、自带独立加密线路的浏览器 · Windows · Linux（Arch / Omarchy）· Android
 </p>
 
 <p align="center">
   <a href="https://dl.freedom8964.com/"><img src="https://img.shields.io/badge/下载-v2.10.5-blue" alt="下载"></a>
   <a href="https://github.com/Freecode100Year/UltraLightBrowser"><img src="https://img.shields.io/badge/源码-GitHub-181717?logo=github" alt="GitHub"></a>
   <a href="https://gitlab.com/sj9292008133/UltraLightBrowser"><img src="https://img.shields.io/badge/源码-GitLab-fc6d26?logo=gitlab" alt="GitLab"></a>
-  <img src="https://img.shields.io/badge/Windows-10%20%7C%2011%20x64-0078d4?logo=windows" alt="Platform">
-  <img src="https://img.shields.io/badge/C%2B%2B-20-blue?logo=cplusplus" alt="C++20">
+  <img src="https://img.shields.io/badge/Windows-10%20%7C%2011%20x64-0078d4?logo=windows" alt="Windows">
+  <img src="https://img.shields.io/badge/Linux-Arch%20%7C%20Omarchy-1793d1?logo=archlinux" alt="Linux">
+  <img src="https://img.shields.io/badge/Android-8.0%2B%20(测试版)-3ddc84?logo=android" alt="Android">
   <a href="LICENSE"><img src="https://img.shields.io/badge/License-MIT-green" alt="MIT"></a>
 </p>
 
 <p align="center">
   <img src="docs/screenshot.jpg" width="820" alt="UltraLightBrowser 截图">
 </p>
+
+**导航：** [为什么做](#为什么做这个浏览器) · [三个平台](#三个平台) · [下载与安装](#下载与安装) · [网络怎么用](#网络怎么用) · [关闭即清除](#关闭即清除) · [功能](#功能) · [Linux 版](#linux-版omarchy--arch-linux) · [安卓版](#安卓版测试版) · [扩展和脚本](#扩展程序和用户脚本v280) · [从源码构建](#从源码构建) · [项目结构](#项目结构)
 
 ## 为什么做这个浏览器
 
@@ -31,17 +34,34 @@
 - **普通浏览器什么都记**：历史、Cookie、缓存、下载记录、DNS 缓存、任务栏“最近”列表，关了也还在硬盘上。
 - **WARP 在有些网络里被封或限速**，客户端连不上也不告诉你为什么。
 
-UltraLightBrowser 把这些问题放在一个约 21MB 的 exe 里解决：**双击运行，不用安装，不要管理员权限，加密线路只管这一个浏览器**，关掉就清空全部浏览痕迹。
+UltraLightBrowser 把这些问题放在一个浏览器里解决：**不用安装驱动、不要管理员权限（root），加密线路只管这一个浏览器**，关掉就清空全部浏览痕迹。Windows 版是一个约 36MB 的 exe，双击运行；Linux 版是原生 GTK4 程序；安卓版同样只给浏览器自己用线路，不占用 VPN 权限。
 
-界面仿照 macOS Safari（紧凑标签栏、起始页、边栏、阅读器、标签页概览，选项都在右上角“⋯”菜单），网页由 Windows 自带的 Edge WebView2（Chromium）渲染，兼容性与 Edge 相同，安全补丁随系统更新。
+界面仿照 macOS Safari（紧凑标签栏、起始页、边栏、阅读器、标签页概览，选项都在右上角“⋯”菜单）。网页渲染使用各平台自带或系统提供的 Chromium 内核：Windows 用系统自带的 Edge WebView2，Linux 用 Arch 官方的 `cef` 包，安卓用 Android System WebView，所以兼容性与对应的 Chromium 系浏览器相同，安全补丁随系统更新。
+
+## 三个平台
+
+| | Windows | Linux（Arch / Omarchy） | Android（测试版） |
+| :--- | :--- | :--- | :--- |
+| **技术栈** | Win32 + C++20 + WebView2 | Rust + GTK4 + PipeWire + 系统 CEF | Java + WebView |
+| **系统要求** | Windows 10 / 11 x64 | x86_64 Arch Linux / Omarchy | Android 8.0 及以上 |
+| **安装** | 单个 exe，双击运行，不用安装 | `install.sh` 一键安装为 Arch 软件包 | 安装 APK |
+| **网络组件** | `warp/`（Go）：WARP、WireGuard、Xray 线路 | 同左 | 同左，以本机 SOCKS5 代理方式运行 |
+| **关闭即清除** | 是 | 是（会话数据在内存文件系统 `tmpfs`） | 是 |
+| **macOS Edge 标识** | 可选 | 默认开启 | — |
+| **扩展 / 用户脚本** | 扩展 + 用户脚本 | 扩展 + 用户脚本 | 仅用户脚本 |
+| **独有功能** | 六四事件离线版、后台标签页挂起、显卡视频增强 | Omarchy 主题实时同步、Wayland 输入法、PipeWire 耳机检测 | 底部地址栏、卡片式标签页 |
+
+三个版本共用同一套网络组件（`warp/`）；Windows 与 Linux 版还共用内置页面（`ui/`）和广告拦截规则（`rust/adblock/`）。Linux 版的逻辑核心 `linux/ulb-core` 正在逐步成为 Windows 版共用的核心（见[项目结构](#项目结构)）。
 
 ## 和 Chrome 有什么不同
 
-两者用的是同一个 Chromium 内核（本浏览器通过 Windows 自带的 Edge WebView2），网页打开的效果和兼容性基本一样。不同的是内核外面的部分：
+两者用的是同一个 Chromium 内核（Windows 版通过系统自带的 Edge WebView2），网页打开的效果和兼容性基本一样。下表以 **Windows 版**为准；Linux 版在网络、痕迹清除、广告拦截等方面行为相同，差异见「Linux 版」一节；安卓版见其自己的章节。
+
+不同的是内核外面的部分：
 
 | | UltraLightBrowser | Google Chrome |
 | :--- | :--- | :--- |
-| **安装** | 单个约 21MB 的 exe，双击运行，不要管理员权限，程序本身不写注册表；exe 可放在 U 盘里到别的电脑上运行（资料存在那台电脑的 `%LOCALAPPDATA%`） | 需要安装，占用数百 MB，后台常驻更新服务 |
+| **安装** | 单个约 36MB 的 exe，双击运行，不要管理员权限，程序本身不写注册表；exe 可放在 U 盘里到别的电脑上运行（资料存在那台电脑的 `%LOCALAPPDATA%`） | 需要安装，占用数百 MB，后台常驻更新服务 |
 | **账号** | 没有账号，不登录任何服务 | 鼓励登录 Google 账号，同步书签、历史、密码 |
 | **上网线路** | 内置 Cloudflare WARP（默认开启）和公共线路；可添加自己的线路和订阅（VLESS / Trojan / VMess / Shadowsocks / Hysteria2），可自动选最快；只有浏览器走线路，其他程序不受影响 | 没有内置线路，只能用系统代理或另装 VPN（通常接管整台电脑） |
 | **扩展和脚本** | 可加载 Chrome / Edge 扩展（文件夹或 .crx / .zip），内置推荐扩展一键安装，可导入油猴用户脚本 | 扩展要从商店安装 |
@@ -54,9 +74,49 @@ UltraLightBrowser 把这些问题放在一个约 21MB 的 exe 里解决：**双�
 | **音频** | 可选人声增强、夜间模式、音量放大到 300%，附视频播放诊断 | 无 |
 | **界面** | 仿 macOS Safari：当前标签就是地址栏，选项都在一个“⋯”菜单 | Chrome 自己的界面 |
 | **内核更新** | 随 Windows 自动更新 WebView2，浏览器本体需手动下载新版 | 自动更新 |
-| **平台** | 仅 Windows 10/11 x64 | Windows、macOS、Linux、手机 |
+| **平台** | Windows 10/11 x64、Linux（x86_64 Arch / Omarchy）、Android 8.0+（测试版） | Windows、macOS、Linux、手机 |
 
 **这些 Chrome 有、本浏览器没有：** 扩展商店、账号同步、密码管理、网页翻译、多设备支持。离不开这些功能时请继续用 Chrome；只想安静、干净、带线路地上网时，用本浏览器。
+
+## 下载与安装
+
+### Windows
+
+前往 **[GitHub Releases 最新版](https://github.com/Freecode100Year/UltraLightBrowser/releases/latest)**，或下载站 **[dl.freedom8964.com](https://dl.freedom8964.com/)**（两边文件相同）：
+
+| 文件 | 说明 |
+| :--- | :--- |
+| `UltraLightBrowser-vX.Y.Z-Windows-x64.exe` | 单文件，双击运行 |
+| `SHA256SUMS.txt` | 校验值（下载页底部） |
+
+需要 Windows 10/11 x64 和 [WebView2 Runtime](https://developer.microsoft.com/microsoft-edge/webview2/)（Windows 11 已自带）。下载后建议校验：
+
+```powershell
+Get-FileHash .\UltraLightBrowser-v2.10.5-Windows-x64.exe -Algorithm SHA256   # 与下载页的 SHA256SUMS.txt 对比
+```
+
+### Linux（Omarchy / Arch Linux）
+
+```bash
+curl -fsSL https://raw.githubusercontent.com/Freecode100Year/UltraLightBrowser/main/install.sh | bash
+```
+
+脚本会安装系统依赖、编译并打包为 Arch 软件包 `ultralightbrowser-git`。详细说明见下文「[Linux 版](#linux-版omarchy--arch-linux)」。
+
+### Android（测试版）
+
+安卓版在同一个下载页，版本号与电脑版一致，需要 Android 8.0 及以上：
+
+| 文件 | 给谁用 |
+| :--- | :--- |
+| `…-Android-arm64-v8a-推荐大多数手机.apk` | **手机版，推荐**：近几年的绝大多数安卓手机 |
+| `…-Android-armeabi-v7a-老旧32位手机.apk` | 老旧的 32 位手机 |
+| `…-Android-universal-通用版.apk` | 通用版，所有手机和模拟器都能装，体积较大 |
+| `…-Android-x86_64-电脑模拟器.apk` | 电脑上的安卓模拟器，不是手机用的 |
+
+安卓 APK 在本地用固定的签名密钥签名，证书 SHA-256 为 `2e:a7:c1:5b:f9:86:31:19:ad:af:2b:b0:0f:20:1e:c0:5f:98:42:a8:63:1c:6c:fd:46:d1:e6:c5:48:ea:68:10`；以后的版本都用同一个密钥，可以直接覆盖升级。
+
+所有发布文件都从本仓库源码编译（Windows 版在 Linux 上用 clang-cl + Windows SDK 交叉编译，C 运行库静态链接，不用另装 VC++ 运行库）。
 
 ## 网络怎么用
 
@@ -101,7 +161,7 @@ UltraLightBrowser 把这些问题放在一个约 21MB 的 exe 里解决：**双�
 - **全部测速 / 测速**：同时测试每条线路，显示延迟或“不可用”。
 - **选择使用哪条**：在“设置 → 网络 → 我的线路使用”里选内置公共线路、某一条线路，或 **自动选择**：启动时同时测试前 20 条，用最快的；它断开时自动换到另一条，每小时重新比较一次。
 - 选好后在“网络线路”中选“我的线路”并重新启动。
-- 线路和订阅地址用 Windows DPAPI 加密保存在本机（`warp\lines.dat`），只有当前 Windows 账户能解密；旧版本导入的那条链接会自动迁移过来。
+- 线路和订阅地址加密保存在本机：Windows 版用 DPAPI 加密到 `warp\lines.dat`，只有当前 Windows 账户能解密（旧版本导入的那条链接会自动迁移过来）；Linux 版用 ChaCha20-Poly1305 加密到 `~/.local/share/ultralight/lines.dat`，密钥文件 `lines.key` 权限为 `0600`。
 - 网页和域名解析全部由服务器完成，WebRTC 也只走线路。
 - **自己的服务器也想每 3 天换地址：** 服务器要有一个路由到本机的 IPv6 /64（例如 Hurricane Electric 隧道的 Routed /64），Xray 入站监听 `::`（所有地址）。在服务器上运行一次：
 
@@ -132,7 +192,7 @@ UltraLightBrowser 把这些问题放在一个约 21MB 的 exe 里解决：**双�
 - 使用 WARP 或我的线路时，“预先载入链接”自动停用（Chromium 内核使用代理时不预先载入）。
 - 部分杀毒软件可能对内置的网络组件误报。
 
-## 六四事件（离线版）
+## 六四事件（离线版，仅 Windows 版）
 
 右上角 **「⋯」菜单最上方的「六四事件（离线版）」**（「个人收藏」页最上方也有入口）打开 [freedom8964.com](https://freedom8964.com)（1989 年天安门事件资料采集与归档导航站）的离线快照，简体 / 繁體 / English 三种语言，**不联网也能看**。
 
@@ -143,13 +203,15 @@ UltraLightBrowser 把这些问题放在一个约 21MB 的 exe 里解决：**双�
 
 ## 关闭即清除
 
-关闭浏览器时删除：历史记录、Cookie 和网站数据、网页缓存、下载列表、网站设置（缩放、权限、弹窗、拦截例外、自动阅读器）、非书签网站的图标；同时清空系统 DNS 缓存和任务栏“最近”记录。
+**Windows 版**：关闭浏览器时删除：历史记录、Cookie 和网站数据、网页缓存、下载列表、网站设置（缩放、权限、弹窗、拦截例外、自动阅读器）、非书签网站的图标；同时清空系统 DNS 缓存和任务栏“最近”记录。
 
 - 历史记录只在内存中，从不写入磁盘。
 - 意外退出或被强制结束时，下次启动先补做清理。
 - 下载的文件不记录来源网址（保留 Windows“来自互联网”安全标记）。
 
-留在磁盘上的只有（`%LOCALAPPDATA%\UltraLightBrowser`）：书签、阅读列表、标签页组和设置；元素隐藏规则；书签网站的图标；浏览器内核的加密密钥；`warp\` 中的网络组件、WARP 账号和优选结果（不含任何浏览记录）。
+Windows 版留在磁盘上的只有（`%LOCALAPPDATA%\UltraLightBrowser`）：书签、阅读列表、标签页组和设置；元素隐藏规则；书签网站的图标；浏览器内核的加密密钥；`warp\` 中的网络组件、WARP 账号和优选结果（不含任何浏览记录）。
+
+**Linux 版**：CEF 的会话数据（Cookie、缓存、网站数据）只放在 `$XDG_RUNTIME_DIR/ulb-session-<pid>`（内存文件系统 `tmpfs`），退出时删除；被强制结束时，下次启动按进程号补删残留目录。历史记录从不写入磁盘。详见下文「Linux 版」的数据存储表。
 
 **拦截**：内置 230 多个常见国内外广告与统计域名，以及 Facebook / Google / YouTube / X 等网站上的广告与跟踪地址；第三方子框架、跟踪像素和 Service Worker 发出的请求同样过滤。
 
@@ -159,35 +221,9 @@ UltraLightBrowser 把这些问题放在一个约 21MB 的 exe 里解决：**双�
 - 可对单个网站关闭（“此网站的设置”），请求拦截和广告位隐藏一起关闭；“⋯ → 内容拦截器”显示此页和本次共阻止的请求数。
 - WebView2 严格防跟踪；Ctrl+Shift+H 点选页面元素永久隐藏。
 
-## 下载
-
-前往 **[GitHub Releases 最新版](https://github.com/Freecode100Year/UltraLightBrowser/releases/latest)**，或下载站 **[dl.freedom8964.com](https://dl.freedom8964.com/)**（两边文件相同）：
-
-| 文件 | 说明 |
-| :--- | :--- |
-| `UltraLightBrowser-vX.Y.Z-Windows-x64.exe` | 单文件，双击运行 |
-| `SHA256SUMS.txt` | 校验值（下载页底部） |
-
-需要 Windows 10/11 x64 和 [WebView2 Runtime](https://developer.microsoft.com/microsoft-edge/webview2/)（Windows 11 已自带）。
-
-**安卓版（测试版）** 也在同一个下载页，版本号与电脑版一致，需要 Android 8.0 及以上：
-
-| 文件 | 给谁用 |
-| :--- | :--- |
-| `…-Android-arm64-v8a-推荐大多数手机.apk` | **手机版，推荐**：近几年的绝大多数安卓手机 |
-| `…-Android-armeabi-v7a-老旧32位手机.apk` | 老旧的 32 位手机 |
-| `…-Android-universal-通用版.apk` | 通用版，所有手机和模拟器都能装，体积较大 |
-| `…-Android-x86_64-电脑模拟器.apk` | 电脑上的安卓模拟器，不是手机用的 |
-
-安卓 APK 在本地用固定的签名密钥签名，证书 SHA-256 为 `2e:a7:c1:5b:f9:86:31:19:ad:af:2b:b0:0f:20:1e:c0:5f:98:42:a8:63:1c:6c:fd:46:d1:e6:c5:48:ea:68:10`；以后的版本都用同一个密钥，可以直接覆盖升级。
-
-所有发布文件都从本仓库源码编译（Windows 版在 Linux 上用 clang-cl + Windows SDK 交叉编译，C 运行库静态链接，不用另装 VC++ 运行库）。下载后建议校验：
-
-```powershell
-Get-FileHash .\UltraLightBrowser-v2.10.5-Windows-x64.exe -Algorithm SHA256   # 与下载页的 SHA256SUMS.txt 对比
-```
-
 ## 功能
+
+> 以下以 Windows 版为准。Linux 版的差异（没有「后台标签页自动挂起」和「六四事件离线版」，增加 Omarchy 集成）见下文「Linux 版」；安卓版见后文。
 
 <p align="center">
   <img src="docs/screenshot-start.jpg" width="400" alt="起始页">
@@ -239,6 +275,52 @@ Get-FileHash .\UltraLightBrowser-v2.10.5-Windows-x64.exe -Algorithm SHA256   # �
 **浏览器UA标识**
 - Microsoft Edge — Windows（默认）/ Microsoft Edge — macOS，对所有标签页生效，详见下文
 
+## Linux 版（Omarchy / Arch Linux）
+
+专为 **Omarchy / Arch Linux（x86_64）** 打造的原生版本：Rust + GTK4 + PipeWire，网页由 Arch 官方 `extra/cef`（`/usr/lib/cef/libcef.so`）渲染，不自带 300MB 以上的内核，随系统滚动更新获得安全补丁。网络组件与 Windows 版是同一个 `warp/`（Go）。
+
+### 一键安装
+
+```bash
+curl -fsSL https://raw.githubusercontent.com/Freecode100Year/UltraLightBrowser/main/install.sh | bash
+```
+
+脚本自动安装系统依赖（`cef`、`gtk4`、`libpipewire`、`unzip` 等），编译 Rust / Go 组件，并打包为 `ultralightbrowser-git`（含应用启动器入口与图标）。已有 `cargo`、`go`（`mise` / `rustup` / `pacman` 均可）时不会重复安装。
+
+- **默认主页、启动页和新标签页**是 `https://freedom8964.com/`；已有的自定义设置会保留。
+- **启动**：终端执行 `ulb-linux`（无痕模式：`ulb-linux --private` 或 `--incognito`），或从 Omarchy 应用启动器（`Super + Space`）打开 **UltraLightBrowser**。
+- **设为默认浏览器**：`env -u BROWSER XDG_CURRENT_DESKTOP= xdg-settings set default-web-browser ultralightbrowser.desktop`。设置后 Omarchy 的 `Super + Shift + Return` 和 `Super + Shift + Alt + B` 会直接调用本浏览器。
+- **自检**：`ulb-linux --check` 检查内核与浏览器标识。
+- **卸载**：`sudo pacman -R ultralightbrowser-git`
+
+### Omarchy 4.6 集成
+
+- **主题实时同步**：跟随 `~/.local/state/omarchy/current/theme/colors.toml` 的色板，深色与浅色主题都支持；用 `Super + Ctrl + T` 切换主题后，工具栏自动刷新。
+- **Wayland 输入法**：页面内嵌 GTK4 `IMMulticontext` 并接到 CEF 的输入法协议，配合 `omarchy-ime` / `fcitx5`（`Super + I`）可直接在网页输入框里输入中文。
+- **GPU 回退**：检测到 Omarchy 的 `omarchy-software-rendering` 标记或配置开关时，自动改用 CEF 软件渲染。
+
+### Linux 版特点
+
+- **会话数据只放内存**：CEF 的 `--user-data-dir` 建在 `$XDG_RUNTIME_DIR/ulb-session-<pid>`（`tmpfs`），退出即删；被强制结束时，下次启动按进程号补删残留目录。
+- **网络隔离**：启动 CEF 时注入 `--proxy-server=socks5://127.0.0.1:<端口>` 和 `--host-resolver-rules=MAP * ~NOTFOUND, EXCLUDE 127.0.0.1`，并禁止非代理的 UDP WebRTC。使用「阻止联网」或「我的线路」时，若 `ulb-warp` 意外退出，Rust 端会立即占住原端口并拒绝连接，流量不会漏出。
+- **PipeWire 耳机检测**：用 `libpipewire` 监听默认输出设备，区分耳机（含蓝牙、USB 解码器）和音箱，自动开关耳机互馈；音频增强功能同 Windows 版。
+- **原生外壳**：`gtk4-rs` 加 Cairo / Pango 自绘标签栏、阅读器、标签页概览和边栏，支持 Wayland 2x HiDPI。
+
+### 数据存储
+
+| 位置 | 内容 | 生命周期 |
+| :--- | :--- | :--- |
+| `$XDG_RUNTIME_DIR/ulb-session-<pid>` | CEF 会话数据、Cookie 与缓存 | 仅本次运行（`tmpfs`），退出即删，启动时清理失效进程号的目录 |
+| `$XDG_RUNTIME_DIR/ulb.sock` | 单实例唤起与打开链接用的 Unix Socket | 随实例退出清理 |
+| `~/.config/ultralight/config.json` | 浏览器偏好、UA 身份、元素隐藏规则 | 持久化 |
+| `~/.local/share/ultralight/` | 书签、阅读列表、标签页组、加密的 `lines.dat`、扩展安装包、用户脚本、WARP 账号缓存 | 持久化（不含浏览历史） |
+
+### 与 Windows 版的差异
+
+- 没有「六四事件（离线版）」和「后台标签页自动挂起」（Linux 版开发时已移除）。
+- 默认使用 macOS Edge 浏览器标识。
+- 只支持 x86_64 的 Arch Linux / Omarchy，依赖系统的 `cef` 包。
+
 ## 安卓版（测试版）
 
 界面仿照 Safari：地址栏和按钮在屏幕下方，标签页以卡片网格显示。网络组件与电脑版相同（`warp/`），以本机 SOCKS5 代理的方式只给这个浏览器用，**不需要 VPN 权限**，不影响手机上的其他 App。
@@ -254,7 +336,7 @@ Get-FileHash .\UltraLightBrowser-v2.10.5-Windows-x64.exe -Algorithm SHA256   # �
 
 ## 扩展程序和用户脚本（v2.8.0）
 
-菜单 **“⋯ → 扩展和脚本…”**（或“设置 → 扩展程序 / 用户脚本”）。
+菜单 **“⋯ → 扩展和脚本…”**（或“设置 → 扩展程序 / 用户脚本”）。Windows 版由 WebView2 运行扩展，Linux 版由系统 CEF 运行；扩展包（`manifest.json`、`.crx`）的解析在 Windows 与 Linux 之间已共用同一套 Rust 代码（`linux/ulb-core`），其余模块正在迁移。
 
 **扩展程序（Chrome / Edge 扩展）**
 - **加载已解压的扩展…**：选择里面有 `manifest.json` 的文件夹。
@@ -289,6 +371,8 @@ Get-FileHash .\UltraLightBrowser-v2.10.5-Windows-x64.exe -Algorithm SHA256   # �
 
 ## macOS Edge 伪装
 
+Windows 版默认使用 Windows 身份、需要时在菜单切换到 macOS；**Linux 版默认就是 macOS Edge 身份**（可在同一菜单切回）。下面的表格按 Windows 版（WebView2）描述，Linux 版使用同样的改写项，配置文件在 `~/.config/ultralight/config.json`。
+
 切换到 macOS 身份后，Edge UA、Client Hints、`navigator.platform`、WebGL 显卡标签和逻辑线程数使用同一套会话画像。改写通过 DevTools 协议在内核层完成，首个页面请求发出前就已生效；宿主的真实渲染和网络信号仍保留，见下方局限。
 
 | 检测面 | macOS 模式下的值 |
@@ -314,6 +398,8 @@ Get-FileHash .\UltraLightBrowser-v2.10.5-Windows-x64.exe -Algorithm SHA256   # �
 
 ## 快捷键
 
+Windows 版支持下表全部按键。Linux 版支持其中的常用组合（标签页、地址栏、查找、刷新、全屏、书签 / 历史、边栏 / 标签页概览、阅读器、缩放、设置）；`Ctrl+N` / `Ctrl+Shift+N` 在 Linux 版是菜单项，命令行可用 `ulb-linux --private`。
+
 | 按键 | 功能 |
 | :--- | :--- |
 | Ctrl+T / Ctrl+W | 新建 / 关闭标签页 |
@@ -338,13 +424,18 @@ Get-FileHash .\UltraLightBrowser-v2.10.5-Windows-x64.exe -Algorithm SHA256   # �
 
 ## 已知限制
 
+以下前几条针对 Windows 版：
+
 - 因为关闭即清除缓存，重新启动后第一次打开网站不会比首次访问更快。
 - 界面没有动画效果（GDI+ 绘制）；标签页组为“保存并重新打开”的简化方式，不会像 Safari 那样整组切换窗口。
 - 内置页面（起始页、历史、书签等）在 `https://ulb.internal/` 下显示，网页无法跳转或嵌入这些页面。
 - 浏览器音频增强基于 Web Audio：跨域且未开放 CORS 的媒体、DRM 加密视频（如 Netflix）不会被处理；切换原声 / 增强模式会刷新页面。真峰值限幅器需要网页允许加载 blob: 模块，不允许的网站改用压缩保护。
 - 不包含 Dolby 解码器或任何 Dolby 授权技术，不保证 Atmos 输出或比特流直通。
+- Linux 版只支持 x86_64 的 Arch Linux / Omarchy，且依赖系统 `cef` 包的版本；`ulb-linux`（GTK4 外壳）目前没有在 CI 里编译，只有共用核心 `ulb-core` 有自动测试。
 
 ## 从源码构建
+
+### Windows
 
 需要 Windows、Visual Studio 2022（C++ 桌面开发）、NuGet、CMake 3.25+、Rust stable（Cargo）和 Go（版本见 `warp/go.mod`）。
 
@@ -358,49 +449,84 @@ Get-FileHash .\UltraLightBrowser-v2.10.5-Windows-x64.exe -Algorithm SHA256   # �
 go build -C warp -trimpath -ldflags "-s -w -buildid=" -o bin/ulb-warp.exe .   # WARP 组件，作为资源嵌入 exe
 nuget restore packages.config -PackagesDirectory packages
 cmake -B build -S . -G "Visual Studio 17 2022" -A x64
-cmake --build build --config Release
+cmake --build build --config Release                                          # 同时编译 rust/ulb-ffi
 ```
 
 更多说明见 [FULL_VERSION_GUIDE.md](FULL_VERSION_GUIDE.md)，测试见 [tests/README.md](tests/README.md)。
 
+### Linux
+
+```bash
+git clone https://github.com/Freecode100Year/UltraLightBrowser.git
+cd UltraLightBrowser
+
+# 方式 A：一键脚本（自动处理依赖与 mise / pacman 工具链）
+bash install.sh
+
+# 方式 B：标准 Arch PKGBUILD 打包安装（需用 pacman 装好 rust 与 go）
+cd linux/packaging && makepkg -si
+
+# 方式 C：只在本地编译运行，不安装到系统目录
+go build -C warp -trimpath -o linux/target/release/ulb-warp .
+cargo build --manifest-path linux/Cargo.toml --locked --release -p ulb-linux
+./linux/target/release/ulb-linux
+```
+
+可用环境变量 `ULB_WARP_BIN` 指定自定义的 `ulb-warp` 路径。共用核心的测试：`cargo test --manifest-path linux/Cargo.toml -p ulb-core --locked`。
+
+### Android
+
+见 [android/README.md](android/README.md)。
+
 ## 项目结构
 
 ```text
-src/
+src/                         Windows 版（C++20 + WebView2）
 ├── main.cpp                 入口、DPI 初始化、启动清理
 ├── AppShell.*               窗口管理、共享 WebView2 环境、退出清理
-├── MainWindow.cpp           窗口消息、地址栏与建议、查找栏、全屏
-├── MainWindowTabs.cpp       标签页生命周期、挂起、缩略图、阅读器、预先载入
-├── MainWindowPaint.cpp      标题栏 / 标签栏布局与绘制、鼠标交互
-├── MainWindowMenus.cpp      “⋯”菜单、分享菜单、标签右键菜单
-├── MainWindowPages.cpp      边栏 / 总览面板，内置页面的消息接口
+├── MainWindow*.cpp          窗口消息、标签页、标题栏绘制、“⋯”菜单、边栏与内置页面接口
 ├── Library.*                书签、阅读列表、历史（内存）、标签页组、网站设置（内存）
 ├── InternalPages.*          内置页面资源、阅读器与查找脚本
-├── Icons.*                  线条图标（标题栏与菜单）
 ├── WebViewManager.*         WebView2 环境与标签页、痕迹清除、音频增强、标识切换
 ├── WarpManager.*            启动和监控 WARP 组件，线路加密保存
 ├── LineStore.*              我的线路：线路列表、订阅、选择（可单元测试）
 ├── UserScripts.*            用户脚本：元数据、网址规则、注入脚本（可单元测试）
-├── ExtensionPackage.*       扩展包：manifest.json、.crx 解析（可单元测试）
+├── ExtensionPackage.*       扩展包：manifest.json、.crx 解析（调用 Rust，可单元测试）
 ├── Extensions.*             扩展程序：安装、每次启动重新加载（WebView2）
 ├── AdBlockRules.*           Rust 规则引擎的 C++ 桥接、广告位隐藏与页面脚本
-rust/adblock/                Rust 广告 / 跟踪规则、URL 匹配和请求路由模式
 ├── NativeRequestFilter.*    广告 / 跟踪请求拦截（WebView2 接入）
 ├── ElementBlocker.*         元素隐藏
 ├── PowerManager.*           后台节能与 EcoQoS
+├── UlbFfi.h                 Rust 静态库（rust/ulb-ffi）的 C 接口声明
 ├── UserAgent.hpp / MacStealth.hpp / SelfTestPage.hpp   macOS 标识
 └── Config.*                 设置读写
+linux/                       Linux 版（Rust 工作区）
+├── ulb-core/                纯 Rust 核心：配置、书签 / 历史、线路、用户脚本、扩展包解析、UA / Stealth、音频 DSP、UI RPC 桥、WARP 托管、Omarchy 主题
+├── ulb-cef/                 系统 CEF 的 FFI 绑定、离屏渲染、代理隔离、自定义协议、Client Hints 覆盖
+├── ulb-linux/               GTK4 原生外壳、Cairo / Pango 标签栏、PipeWire 耳机监听、Wayland HiDPI、单实例控制
+└── packaging/               Arch PKGBUILD、.desktop 入口、SVG 图标
+rust/
+├── adblock/                 Rust 广告 / 跟踪规则、URL 匹配和请求路由模式（Windows、Linux 共用）
+└── ulb-ffi/                 Rust 静态库（C ABI）：把 adblock 和 ulb-core 的共享逻辑链接进 Windows 版
 warp/                        网络组件（Go）：WARP 注册与 3 天换号、WireGuard 隧道、IP 优选、线路（Xray，links.go 解析分享链接，quic_line.go Hysteria2，wireguard_profile.go WireGuard 配置）、自动选择与入口地址轮换（rotate.go）、测速与订阅（modes.go）、安卓 DNS 与证书（dns.go）、本机 SOCKS5
 android/                     安卓版（Java）：WebView 经 ProxyController 走网络组件、仿 Safari 界面、线路管理、用户脚本
 server/ulb-line-ipv6.sh      线路服务器脚本：每 3 天更换入口 IPv6 地址（systemd 定时器）
-ui/                          内置页面（起始页、历史、书签、设置、总览、边栏、阅读器）
+ui/                          内置页面（起始页、历史、书签、设置、总览、边栏、阅读器），Windows 与 Linux 共用
 ui/vendor/                   Mozilla Readability（Apache-2.0）
-tools/pack_f8964.py          打包 freedom8964.com 离线快照（起始页「六四事件（离线版）」）
+install.sh                   Linux（Omarchy / Arch）一键安装脚本
+tools/pack_f8964.py          打包 freedom8964.com 离线快照（Windows 版起始页「六四事件（离线版）」）
 tests/                       单元测试、页面资源检查、Windows 界面冒烟测试、性能测试
 ```
 
+**迁移方向**：Windows 版的 C++ 逻辑层（线路、用户脚本、书签库、配置等）正逐步改为调用 `linux/ulb-core`，经 `rust/ulb-ffi` 暴露给 C++。每迁移一个模块，原有的 C++ 单元测试都保持不变，直接跑在 Rust 实现上；已完成：扩展包解析。
+
 ## 最近更新
 
+- **合并 Omarchy 版（主分支，未发布）**：
+  - 原独立仓库 [UltraLightBrowser-Omarchy](https://github.com/Freecode100Year/UltraLightBrowser-Omarchy) 并入本仓库，Windows、Linux（Arch / Omarchy）、Android 三个版本统一在 `UltraLightBrowser` 一个项目里维护；Linux 版新增 Omarchy 主题实时同步、Wayland 输入法（IME）支持、GPU 软件渲染回退和完整的菜单 / 快捷键接线，并带入 `install.sh` 一键安装脚本。
+  - Linux 版保持 Omarchy 版的取舍：不含「六四事件（离线版）」和「后台标签页自动挂起」，对应的 `f8964_pack` 模块已从 `linux/ulb-core` 移除（Windows 版不受影响）。
+  - 开始把 Windows 版的 C++ 逻辑层迁到共用的 Rust 核心（`linux/ulb-core`）：新增静态库 `rust/ulb-ffi`（C ABI），Windows 版的扩展包解析（`ExtensionPackage`）已改为调用 Rust；广告规则的 C 接口也移入该库。
+  - Linux 核心依赖升级到 `chacha20poly1305` v0.11 和 `getrandom` v0.4，并修正新版 API（`try_from`、`getrandom::fill`）；`ulb-core` 的不可移植调用（Unix 文件权限）加上平台条件，使其可在 Windows 上编译。
 - **v2.10.5**：日常维护与发布：
   - Linux 核心依赖升级 `chacha20poly1305`（v0.11）与 `getrandom`（v0.4），迁移到新 API（`try_from`、`getrandom::fill`），在 `-D warnings` 下通过 `ulb-core` 全部单元测试与集成测试。
   - 合并 `sha2` v0.11.3 及 GitHub Actions 依赖更新。
@@ -472,7 +598,7 @@ tests/                       单元测试、页面资源检查、Windows 界面�
 
 [MIT](LICENSE)。阅读器使用 [Mozilla Readability](https://github.com/mozilla/readability)（Apache-2.0，见 `ui/vendor/Readability-LICENSE.md`）。Safari 是 Apple Inc. 的商标，本项目与 Apple 无关；Dolby、Dolby Atmos 为其权利人的商标。
 
-
 ## 第三方组件
 
 - 网络组件（`warp/`）使用 [wireguard-go](https://git.zx2c4.com/wireguard-go)（MIT）、[gVisor](https://gvisor.dev) 网络栈（Apache-2.0）和 [Xray-core](https://github.com/XTLS/Xray-core)（MPL-2.0）。WARP 是 Cloudflare 的服务，本项目与 Cloudflare 无关。
+- Linux 版使用 [gtk4-rs](https://gtk-rs.org/)、[pipewire-rs](https://gitlab.freedesktop.org/pipewire/pipewire-rs) 和 Arch Linux 官方 `cef` 包（Chromium Embedded Framework）。

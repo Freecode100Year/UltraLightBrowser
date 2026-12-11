@@ -15,6 +15,11 @@ updates:
     schedule:
       interval: "weekly"
 
+  - package-ecosystem: "cargo"
+    directory: "/rust/ulb-ffi"
+    schedule:
+      interval: "weekly"
+
   - package-ecosystem: "gomod"
     directory: "/warp"
     schedule:
