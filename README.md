@@ -385,6 +385,7 @@ src/
 ├── Extensions.*             扩展程序：安装、每次启动重新加载（WebView2）
 ├── AdBlockRules.*           Rust 规则引擎的 C++ 桥接、广告位隐藏与页面脚本
 rust/adblock/                Rust 广告 / 跟踪规则、URL 匹配和请求路由模式
+rust/ulb-ffi/                Rust 静态库（C ABI）：把 adblock 与 linux/ulb-core 的共享逻辑链接进 Windows 版
 ├── NativeRequestFilter.*    广告 / 跟踪请求拦截（WebView2 接入）
 ├── ElementBlocker.*         元素隐藏
 ├── PowerManager.*           后台节能与 EcoQoS

@@ -1,7 +1,3 @@
-use std::ffi::c_char;
-use std::slice;
-use std::str;
-
 const DOMAINS_TEXT: &str = include_str!("../domains.txt");
 const KEYWORDS: &[&str] = &[
     "/pagead/js/",
@@ -243,88 +239,6 @@ fn glob_match(p: &str, s: &str) -> bool {
         pi += 1;
     }
     pi == pb.len()
-}
-
-unsafe fn read_utf8<'a>(ptr: *const c_char, len: usize) -> &'a str {
-    if ptr.is_null() {
-        return "";
-    }
-    str::from_utf8(slice::from_raw_parts(ptr as *const u8, len)).unwrap_or("")
-}
-unsafe fn copy_out(s: &str, out: *mut c_char, cap: usize) -> usize {
-    let bytes = s.as_bytes();
-    if !out.is_null() && cap > 0 {
-        let n = bytes.len().min(cap);
-        std::ptr::copy_nonoverlapping(bytes.as_ptr(), out as *mut u8, n);
-    }
-    bytes.len()
-}
-#[no_mangle]
-pub extern "C" fn ulb_domain_count() -> usize {
-    domains().len()
-}
-/// # Safety
-/// `out` must be null or valid for writes of `cap` bytes.
-#[no_mangle]
-pub unsafe extern "C" fn ulb_domain_at(i: usize, out: *mut c_char, cap: usize) -> usize {
-    domains().get(i).map_or(0, |s| copy_out(s, out, cap))
-}
-#[no_mangle]
-pub extern "C" fn ulb_pattern_count() -> usize {
-    request_filter_patterns().len()
-}
-/// # Safety
-/// `out` must be null or valid for writes of `cap` bytes.
-#[no_mangle]
-pub unsafe extern "C" fn ulb_pattern_at(i: usize, out: *mut c_char, cap: usize) -> usize {
-    request_filter_patterns()
-        .get(i)
-        .map_or(0, |s| copy_out(s, out, cap))
-}
-/// # Safety
-/// `uri` must be null or valid for reads of `len` bytes; `out` must be null or valid for writes of `cap` bytes.
-#[no_mangle]
-pub unsafe extern "C" fn ulb_extract_host(
-    uri: *const c_char,
-    len: usize,
-    out: *mut c_char,
-    cap: usize,
-) -> usize {
-    copy_out(&extract_host(read_utf8(uri, len)), out, cap)
-}
-/// # Safety
-/// `host` must be null or valid for reads of `len` bytes; `out` must be null or valid for writes of `cap` bytes.
-#[no_mangle]
-pub unsafe extern "C" fn ulb_base_domain(
-    host: *const c_char,
-    len: usize,
-    out: *mut c_char,
-    cap: usize,
-) -> usize {
-    copy_out(&base_domain(read_utf8(host, len)), out, cap)
-}
-/// # Safety
-/// `host` must be null or valid for reads of `len` bytes; `out` must be null or valid for writes of `cap` bytes.
-#[no_mangle]
-pub unsafe extern "C" fn ulb_match_host(
-    host: *const c_char,
-    len: usize,
-    out: *mut c_char,
-    cap: usize,
-) -> usize {
-    match_host(read_utf8(host, len)).map_or(0, |s| copy_out(s, out, cap))
-}
-/// # Safety
-/// `uri` and `top` must be null or valid for reads of `uri_len` and `top_len` bytes respectively.
-#[no_mangle]
-pub unsafe extern "C" fn ulb_evaluate(
-    uri: *const c_char,
-    uri_len: usize,
-    top: *const c_char,
-    top_len: usize,
-    kind: i32,
-) -> i32 {
-    evaluate(read_utf8(uri, uri_len), read_utf8(top, top_len), kind)
 }
 
 #[cfg(test)]

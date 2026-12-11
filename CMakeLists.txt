@@ -95,6 +95,7 @@ set(SOURCE_FILES
     src/UserScripts.hpp
     src/ExtensionPackage.cpp
     src/ExtensionPackage.hpp
+    src/UlbFfi.h
     src/Extensions.cpp
     src/Extensions.hpp
     src/Config.cpp
@@ -105,26 +106,30 @@ set(SOURCE_FILES
 
 add_executable(UltraLightBrowser WIN32 ${SOURCE_FILES})
 
-# Build the platform-independent request-matching engine as a Rust static library.
+# Build the shared Rust logic (ad / tracker rules and ulb-core) as one static library.
 find_program(CARGO_EXECUTABLE cargo REQUIRED)
 if(WIN32)
-    set(ADBLOCK_RUST_LIBRARY "${CMAKE_BINARY_DIR}/rust/release/ulb_adblock.lib")
+    set(ULB_RUST_LIBRARY "${CMAKE_BINARY_DIR}/rust/release/ulb_ffi.lib")
 else()
-    set(ADBLOCK_RUST_LIBRARY "${CMAKE_BINARY_DIR}/rust/release/libulb_adblock.a")
+    set(ULB_RUST_LIBRARY "${CMAKE_BINARY_DIR}/rust/release/libulb_ffi.a")
 endif()
+file(GLOB_RECURSE ULB_RUST_SOURCES CONFIGURE_DEPENDS
+    "${CMAKE_CURRENT_SOURCE_DIR}/rust/*.rs"
+    "${CMAKE_CURRENT_SOURCE_DIR}/linux/ulb-core/src/*.rs")
 add_custom_command(
-    OUTPUT "${ADBLOCK_RUST_LIBRARY}"
+    OUTPUT "${ULB_RUST_LIBRARY}"
     COMMAND "${CARGO_EXECUTABLE}" build --release --locked
-            --manifest-path "${CMAKE_CURRENT_SOURCE_DIR}/rust/adblock/Cargo.toml"
+            --manifest-path "${CMAKE_CURRENT_SOURCE_DIR}/rust/ulb-ffi/Cargo.toml"
             --target-dir "${CMAKE_BINARY_DIR}/rust"
-    DEPENDS rust/adblock/Cargo.toml rust/adblock/Cargo.lock rust/adblock/src/lib.rs rust/adblock/domains.txt
+    DEPENDS rust/ulb-ffi/Cargo.toml rust/ulb-ffi/Cargo.lock rust/adblock/Cargo.toml
+            rust/adblock/domains.txt linux/ulb-core/Cargo.toml ${ULB_RUST_SOURCES}
     WORKING_DIRECTORY "${CMAKE_CURRENT_SOURCE_DIR}"
-    COMMENT "Building Rust ad and tracker rules"
+    COMMENT "Building Rust shared logic (ulb_ffi)"
     VERBATIM
 )
-add_custom_target(ulb_adblock_build DEPENDS "${ADBLOCK_RUST_LIBRARY}")
-add_dependencies(UltraLightBrowser ulb_adblock_build)
-target_link_libraries(UltraLightBrowser PRIVATE "${ADBLOCK_RUST_LIBRARY}")
+add_custom_target(ulb_ffi_build DEPENDS "${ULB_RUST_LIBRARY}")
+add_dependencies(UltraLightBrowser ulb_ffi_build)
+target_link_libraries(UltraLightBrowser PRIVATE "${ULB_RUST_LIBRARY}")
 
 # NuGet Package directory fallback for Microsoft.Web.WebView2 & WIL
 set(NUGET_PACKAGES_DIR "${CMAKE_CURRENT_SOURCE_DIR}/packages" CACHE PATH "Path to restored NuGet packages")
@@ -202,7 +207,7 @@ target_link_libraries(UltraLightBrowser PRIVATE
     comdlg32.lib
     ntdll.lib
     userenv.lib
-    # Rust's std (ulb_adblock) uses WaitOnAddress / WakeByAddress* since late-2026 stable releases
+    # Rust's std (ulb_ffi) uses WaitOnAddress / WakeByAddress* since late-2026 stable releases
     synchronization.lib
 )
 
