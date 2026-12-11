@@ -6,15 +6,16 @@ use std::os::raw::{c_char, c_int};
 use std::path::PathBuf;
 use std::ptr;
 use std::sync::{Arc, Mutex};
+use ulb_core::omarchy_theme::omarchy_software_rendering_active;
 
 /// Startup configuration for initializing Chromium/CEF dynamically from Arch system `/usr/lib/cef`.
 pub struct CefConfig {
     pub session_dir: PathBuf,
-    pub memorial_dir: PathBuf,
     pub extension_dirs: Vec<PathBuf>,
     pub user_agent: String,
     pub socks_port: u16,
     pub fail_closed: bool,
+    pub hardware_acceleration: bool,
     pub rpc: RpcCallback,
 }
 
@@ -24,6 +25,7 @@ struct AppState {
     extension_dirs: Vec<PathBuf>,
     socks_port: u16,
     fail_closed: bool,
+    hardware_acceleration: bool,
 }
 
 /// Registers the exact C API version with `libcef.so` (required at start of every process).
@@ -65,6 +67,7 @@ pub fn try_execute_subprocess() -> Option<i32> {
         extension_dirs: Vec::new(),
         socks_port: 0,
         fail_closed: false,
+        hardware_acceleration: true,
     });
     let code = unsafe { sys::cef_execute_process(&main_args, app, ptr::null_mut()) };
     if code >= 0 {
@@ -112,6 +115,11 @@ unsafe extern "C" fn on_before_command_line(
     append_kv("disable-features", "HardwareMediaKeyHandling");
     append_kv("autoplay-policy", "no-user-gesture-required");
 
+    if !state.hardware_acceleration || omarchy_software_rendering_active() {
+        append_switch("disable-gpu");
+        append_switch("disable-gpu-compositing");
+    }
+
     if !state.user_agent.is_empty() {
         append_kv("user-agent", &state.user_agent);
     }
@@ -143,7 +151,7 @@ pub struct CefRuntime {
 }
 
 impl CefRuntime {
-    /// Initializes system CEF (`156.x`), registers `ulb.internal`/`f8964.internal`, and prepares extensions.
+    /// Initializes system CEF (`156.x`), registers `ulb.internal`, and prepares extensions.
     pub fn init(cfg: CefConfig) -> Result<Self, String> {
         ensure_api_hash()?;
 
@@ -192,6 +200,7 @@ impl CefRuntime {
             extension_dirs: cfg.extension_dirs.clone(),
             socks_port: cfg.socks_port,
             fail_closed: cfg.fail_closed,
+            hardware_acceleration: cfg.hardware_acceleration,
         });
 
         let ok = unsafe { sys::cef_initialize(&main_args, &settings, app, ptr::null_mut()) };
@@ -201,17 +210,13 @@ impl CefRuntime {
 
         let scheme_state = InternalSchemeState {
             rpc: cfg.rpc,
-            memorial_dir: cfg.memorial_dir,
         };
         let https = CefStr::from_str("https");
         let ulb_dom = CefStr::from_str("ulb.internal");
-        let f_dom = CefStr::from_str("f8964.internal");
 
         unsafe {
-            let f1 = create_internal_scheme_factory(scheme_state.clone());
+            let f1 = create_internal_scheme_factory(scheme_state);
             sys::cef_register_scheme_handler_factory(https.as_ptr(), ulb_dom.as_ptr(), f1);
-            let f2 = create_internal_scheme_factory(scheme_state);
-            sys::cef_register_scheme_handler_factory(https.as_ptr(), f_dom.as_ptr(), f2);
         }
 
         let loaded_extension_ids = cfg
