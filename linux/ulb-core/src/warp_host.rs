@@ -100,7 +100,7 @@ fn load_or_create_key(key_path: &Path) -> Result<[u8; 32], String> {
         }
     }
     let mut key = [0u8; 32];
-    getrandom::getrandom(&mut key).map_err(|e| format!("无法生成密钥: {e}"))?;
+    getrandom::fill(&mut key).map_err(|e| format!("无法生成密钥: {e}"))?;
     write_file_atomic(key_path, &key).map_err(|e| format!("无法保存密钥: {e}"))?;
     let _ = fs::set_permissions(key_path, fs::Permissions::from_mode(0o600));
     Ok(key)
@@ -136,7 +136,7 @@ pub fn save_encrypted_lines(data_dir: &Path, store: &LineStore) -> Result<(), St
     let key_bytes = load_or_create_key(&data_dir.join("lines.key"))?;
     let cipher = ChaCha20Poly1305::new(Key::from_slice(&key_bytes));
     let mut nonce_bytes = [0u8; 12];
-    getrandom::getrandom(&mut nonce_bytes).map_err(|e| format!("nonce error: {e}"))?;
+    getrandom::fill(&mut nonce_bytes).map_err(|e| format!("nonce error: {e}"))?;
     let nonce = Nonce::from_slice(&nonce_bytes);
     let plain = store.save();
     let cipher_bytes = cipher
