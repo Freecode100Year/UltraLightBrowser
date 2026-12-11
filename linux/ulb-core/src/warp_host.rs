@@ -119,10 +119,15 @@ pub fn load_encrypted_lines(data_dir: &Path, store: &mut LineStore) -> bool {
     let Ok(key_bytes) = load_or_create_key(&key_path) else {
         return false;
     };
-    let cipher = ChaCha20Poly1305::new(Key::from_slice(&key_bytes));
+    let Ok(key) = Key::try_from(&key_bytes[..]) else {
+        return false;
+    };
+    let cipher = ChaCha20Poly1305::new(&key);
     let nonce_start = LINES_FILE_MAGIC.len();
-    let nonce = Nonce::from_slice(&raw[nonce_start..nonce_start + 12]);
-    let Ok(plain) = cipher.decrypt(nonce, &raw[nonce_start + 12..]) else {
+    let Ok(nonce) = Nonce::try_from(&raw[nonce_start..nonce_start + 12]) else {
+        return false;
+    };
+    let Ok(plain) = cipher.decrypt(&nonce, &raw[nonce_start + 12..]) else {
         return false;
     };
     let Ok(text) = std::str::from_utf8(&plain) else {
@@ -134,13 +139,14 @@ pub fn load_encrypted_lines(data_dir: &Path, store: &mut LineStore) -> bool {
 /// Saves `LineStore` encrypted to `lines.dat` (`0600`).
 pub fn save_encrypted_lines(data_dir: &Path, store: &LineStore) -> Result<(), String> {
     let key_bytes = load_or_create_key(&data_dir.join("lines.key"))?;
-    let cipher = ChaCha20Poly1305::new(Key::from_slice(&key_bytes));
+    let key = Key::try_from(&key_bytes[..]).map_err(|_| "线路密钥长度无效".to_string())?;
+    let cipher = ChaCha20Poly1305::new(&key);
     let mut nonce_bytes = [0u8; 12];
     getrandom::getrandom(&mut nonce_bytes).map_err(|e| format!("nonce error: {e}"))?;
-    let nonce = Nonce::from_slice(&nonce_bytes);
+    let nonce = Nonce::try_from(&nonce_bytes[..]).map_err(|_| "nonce 长度无效".to_string())?;
     let plain = store.save();
     let cipher_bytes = cipher
-        .encrypt(nonce, plain.as_bytes())
+        .encrypt(&nonce, plain.as_bytes())
         .map_err(|_| "加密线路配置失败".to_string())?;
     let mut out = Vec::with_capacity(LINES_FILE_MAGIC.len() + 12 + cipher_bytes.len());
     out.extend_from_slice(LINES_FILE_MAGIC);
