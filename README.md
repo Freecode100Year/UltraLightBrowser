@@ -80,43 +80,50 @@ UltraLightBrowser 把这些问题放在一个浏览器里解决：**不用安装
 
 ## 下载与安装
 
+三个平台的安装文件都在 **[GitHub Releases 最新版](https://github.com/Freecode100Year/UltraLightBrowser/releases/latest)**（下载站 [dl.freedom8964.com](https://dl.freedom8964.com/) 提供同样的文件）。每个版本包含：
+
+| 平台 | 文件 | 说明 |
+| :--- | :--- | :--- |
+| **Windows** | `UltraLightBrowser-vX.Y.Z-Windows-x64.exe` | 单文件，双击运行，不用安装 |
+| | `UltraLightBrowser-vX.Y.Z-Windows-x64.zip` | 同一程序的压缩包版 |
+| **Linux**（Arch / Omarchy） | `UltraLightBrowser-vX.Y.Z-Linux-Arch-x86_64.pkg.tar.zst` | Arch 软件包，`sudo pacman -U` 安装 |
+| **Android**（测试版） | `UltraLightBrowser-vX.Y.Z-Android-arm64-v8a.apk` | **推荐**：近几年的绝大多数手机 |
+| | `UltraLightBrowser-vX.Y.Z-Android-armeabi-v7a.apk` | 老旧的 32 位手机 |
+| | `UltraLightBrowser-vX.Y.Z-Android-x86_64.apk` | 电脑上的安卓模拟器，不是手机用的 |
+| | `UltraLightBrowser-vX.Y.Z-Android-universal.apk` | 通用版，所有设备都能装，体积较大 |
+| 全部 | `SHA256SUMS.txt` | 所有文件的校验值（另有 GitHub 构建来源证明） |
+
+所有文件由同一个 GitHub Actions 流程从本仓库源码编译，打标签 `vX.Y.Z` 后一起发布。
+
 ### Windows
-
-前往 **[GitHub Releases 最新版](https://github.com/Freecode100Year/UltraLightBrowser/releases/latest)**，或下载站 **[dl.freedom8964.com](https://dl.freedom8964.com/)**（两边文件相同）：
-
-| 文件 | 说明 |
-| :--- | :--- |
-| `UltraLightBrowser-vX.Y.Z-Windows-x64.exe` | 单文件，双击运行 |
-| `SHA256SUMS.txt` | 校验值（下载页底部） |
 
 需要 Windows 10/11 x64 和 [WebView2 Runtime](https://developer.microsoft.com/microsoft-edge/webview2/)（Windows 11 已自带）。下载后建议校验：
 
 ```powershell
-Get-FileHash .\UltraLightBrowser-v2.10.5-Windows-x64.exe -Algorithm SHA256   # 与下载页的 SHA256SUMS.txt 对比
+Get-FileHash .\UltraLightBrowser-v2.10.5-Windows-x64.exe -Algorithm SHA256   # 与 SHA256SUMS.txt 对比
 ```
 
+Windows 版在 GitHub 的 Windows 虚拟机上用 Visual Studio 编译，C 运行库静态链接，不用另装 VC++ 运行库。
+
 ### Linux（Omarchy / Arch Linux）
+
+方式一，安装 Releases 里的软件包（依赖 `cef`、`gtk4`、`libpipewire`、`unzip` 会由 pacman 自动装好）：
+
+```bash
+sudo pacman -U UltraLightBrowser-v2.10.5-Linux-Arch-x86_64.pkg.tar.zst
+```
+
+方式二，一键脚本，从源码编译并安装：
 
 ```bash
 curl -fsSL https://raw.githubusercontent.com/Freecode100Year/UltraLightBrowser/main/install.sh | bash
 ```
 
-脚本会安装系统依赖、编译并打包为 Arch 软件包 `ultralightbrowser-git`。详细说明见下文「[Linux 版](#linux-版omarchy--arch-linux)」。
+详细说明见下文「[Linux 版](#linux-版omarchy--arch-linux)」。
 
 ### Android（测试版）
 
-安卓版在同一个下载页，版本号与电脑版一致，需要 Android 8.0 及以上：
-
-| 文件 | 给谁用 |
-| :--- | :--- |
-| `…-Android-arm64-v8a-推荐大多数手机.apk` | **手机版，推荐**：近几年的绝大多数安卓手机 |
-| `…-Android-armeabi-v7a-老旧32位手机.apk` | 老旧的 32 位手机 |
-| `…-Android-universal-通用版.apk` | 通用版，所有手机和模拟器都能装，体积较大 |
-| `…-Android-x86_64-电脑模拟器.apk` | 电脑上的安卓模拟器，不是手机用的 |
-
-安卓 APK 在本地用固定的签名密钥签名，证书 SHA-256 为 `2e:a7:c1:5b:f9:86:31:19:ad:af:2b:b0:0f:20:1e:c0:5f:98:42:a8:63:1c:6c:fd:46:d1:e6:c5:48:ea:68:10`；以后的版本都用同一个密钥，可以直接覆盖升级。
-
-所有发布文件都从本仓库源码编译（Windows 版在 Linux 上用 clang-cl + Windows SDK 交叉编译，C 运行库静态链接，不用另装 VC++ 运行库）。
+安装 APK 需要 Android 8.0 及以上，按上表选对应 CPU 的文件，不确定就选 `universal`。APK 用固定的签名密钥签名，证书 SHA-256 为 `2e:a7:c1:5b:f9:86:31:19:ad:af:2b:b0:0f:20:1e:c0:5f:98:42:a8:63:1c:6c:fd:46:d1:e6:c5:48:ea:68:10`；以后的版本都用同一个密钥，可以直接覆盖升级。
 
 ## 网络怎么用
 

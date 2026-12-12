@@ -1,5 +1,10 @@
 name: Build & Release UltraLightBrowser
 
+# One release for every platform: Windows (exe + zip), Linux (Arch / Omarchy package)
+# and Android (APK per CPU + universal). Push a tag `vX.Y.Z` (or run the workflow by
+# hand with that tag) to publish; pushes to main only build and upload artifacts.
+# The version itself is kept in sync by `python tools/versions.py set X.Y.Z`.
+
 on:
   push:
     branches: [ "main" ]
@@ -8,19 +13,19 @@ on:
   workflow_dispatch:
     inputs:
       tag_name:
-        description: 'Release Tag (e.g. v1.0.0)'
+        description: 'Release Tag (e.g. v2.10.6)'
         required: false
         default: 'v1.0.0'
 
 permissions:
-  contents: write
-  id-token: write
-  attestations: write
+  contents: read
+
+env:
+  TAG: ${{ github.event.inputs.tag_name || github.ref_name }}
 
 jobs:
-  build-and-release:
+  windows:
     runs-on: windows-2022
-
     steps:
       - name: Checkout repository
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -64,62 +69,142 @@ jobs:
             exit 1
           }
 
-      - name: Package Distribution ZIP & Generate Checksums
+      - name: Package Windows files
         shell: pwsh
         run: |
-          $tag = "${{ github.event.inputs.tag_name || github.ref_name }}"
+          $tag = $env:TAG
           if (-not $tag -or $tag -eq "main") { $tag = "latest" }
-          New-Item -ItemType Directory -Force -Path "dist" | Out-Null
-          
-          # Copy target executable and license/readme
+          New-Item -ItemType Directory -Force -Path "dist", "out" | Out-Null
+
           Copy-Item "build\Release\UltraLightBrowser.exe" -Destination "dist\"
           if (Test-Path "build\Release\WebView2Loader.dll") {
             Copy-Item "build\Release\WebView2Loader.dll" -Destination "dist\"
           }
           if (Test-Path "README.md") { Copy-Item "README.md" -Destination "dist\" }
           if (Test-Path "LICENSE") { Copy-Item "LICENSE" -Destination "dist\" }
-          
-          $zipName = "UltraLightBrowser-$tag-windows-x64.zip"
-          Compress-Archive -Path "dist\*" -DestinationPath "build\Release\$zipName" -Force
-          Write-Host "Created archive: build\Release\$zipName"
 
-          # Generate SHA256 checksums
-          Get-FileHash -Algorithm SHA256 "build\Release\UltraLightBrowser.exe", "build\Release\$zipName" |
-            ForEach-Object { "$($_.Hash.ToLower())  $($_.Path | Split-Path -Leaf)" } |
-            Set-Content "build\Release\SHA256SUMS.txt"
-          Write-Host "Generated SHA256SUMS.txt:"
-          Get-Content "build\Release\SHA256SUMS.txt"
+          Copy-Item "build\Release\UltraLightBrowser.exe" -Destination "out\UltraLightBrowser-$tag-Windows-x64.exe"
+          Compress-Archive -Path "dist\*" -DestinationPath "out\UltraLightBrowser-$tag-Windows-x64.zip" -Force
+          Get-ChildItem out | Select-Object Name, Length
 
+      - name: Upload Windows files
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: release-windows
+          path: out/*
+          if-no-files-found: error
+
+  linux:
+    runs-on: ubuntu-latest
+    container: archlinux:latest
+    steps:
+      - name: Install Arch toolchain and libraries
+        run: pacman -Syu --noconfirm --needed base-devel git sudo cef gtk4 libpipewire unzip clang pkgconf rust go
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Test shared core
+        run: cargo test --manifest-path linux/Cargo.toml -p ulb-core --locked
+      - name: Build the Arch package
+        run: |
+          useradd -m builder
+          chown -R builder:builder .
+          su builder -c 'cd linux/packaging && makepkg -f --noconfirm --nodeps'
+      - name: Name the package
+        run: |
+          tag="$TAG"; case "$tag" in main|"") tag=latest;; esac
+          mkdir -p out
+          cp linux/packaging/ultralightbrowser-git-*-x86_64.pkg.tar.zst "out/UltraLightBrowser-$tag-Linux-Arch-x86_64.pkg.tar.zst"
+          ls -l out
+      - name: Upload Linux package
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: release-linux
+          path: out/*
+          if-no-files-found: error
+
+  android:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: warp/go.mod
+          cache-dependency-path: warp/go.sum
+      - name: Prepare release signing (repository secrets)
+        id: signing
+        env:
+          KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+          KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+          KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
+        run: |
+          if [ -n "$KEYSTORE_BASE64" ] && [ -n "$KEYSTORE_PASSWORD" ] && [ -n "$KEY_ALIAS" ] && [ -n "$KEY_PASSWORD" ]; then
+            echo "$KEYSTORE_BASE64" | base64 -d > android/release.keystore
+            {
+              echo "storeFile=release.keystore"
+              echo "storePassword=$KEYSTORE_PASSWORD"
+              echo "keyAlias=$KEY_ALIAS"
+              echo "keyPassword=$KEY_PASSWORD"
+            } > android/keystore.properties
+            echo "signed=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "::warning::Android signing secrets are not set; the APKs will NOT be published (unsigned APKs cannot be installed)."
+            echo "signed=false" >> "$GITHUB_OUTPUT"
+          fi
+      - name: Build Android APKs
+        run: |
+          gradle --version
+          android/build-apk.sh release
+      - name: Name the APKs
+        if: steps.signing.outputs.signed == 'true'
+        run: |
+          tag="$TAG"; case "$tag" in main|"") tag=latest;; esac
+          mkdir -p out
+          for abi in arm64-v8a armeabi-v7a x86_64 universal; do
+            f=$(ls android/app/build/outputs/apk/release/app-$abi-release*.apk | head -1)
+            cp "$f" "out/UltraLightBrowser-$tag-Android-$abi.apk"
+          done
+          ls -l out
+      - name: Upload Android APKs
+        if: steps.signing.outputs.signed == 'true'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: release-android
+          path: out/*
+          if-no-files-found: error
+
+  publish:
+    needs: [windows, linux, android]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+      id-token: write
+      attestations: write
+    steps:
+      - name: Download every platform's files
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: release-*
+          path: release
+          merge-multiple: true
+      - name: Generate SHA256SUMS.txt
+        run: |
+          cd release
+          sha256sum -- * > SHA256SUMS.txt
+          ls -l
+          cat SHA256SUMS.txt
       - name: Generate Build Provenance Attestation
         uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
         with:
-          subject-path: |
-            build/Release/UltraLightBrowser.exe
-            build/Release/*.zip
-            build/Release/SHA256SUMS.txt
-
-      - name: Upload Artifacts
-        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        with:
-          name: UltraLightBrowser-Windows-x64
-          path: |
-            build/Release/UltraLightBrowser.exe
-            build/Release/*.zip
-            build/Release/SHA256SUMS.txt
-          if-no-files-found: error
-
+          subject-path: release/*
       - name: Publish GitHub Release
         if: startsWith(github.ref, 'refs/tags/') || github.event_name == 'workflow_dispatch'
         uses: softprops/action-gh-release@88b783939ccdbabad21b9a37510aed7fad5f2e60 # v3.0.5
         with:
-          tag_name: ${{ github.event.inputs.tag_name || github.ref_name }}
-          name: UltraLightBrowser ${{ github.event.inputs.tag_name || github.ref_name }}
+          tag_name: ${{ env.TAG }}
+          name: UltraLightBrowser ${{ env.TAG }}
           draft: false
           prerelease: false
           generate_release_notes: true
-          files: |
-            build/Release/UltraLightBrowser.exe
-            build/Release/*.zip
-            build/Release/SHA256SUMS.txt
+          files: release/*
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
