@@ -112,7 +112,8 @@ jobs:
         run: |
           tag="$TAG"; case "$tag" in main|"") tag=latest;; esac
           mkdir -p out
-          cp linux/packaging/ultralightbrowser-git-*-x86_64.pkg.tar.zst "out/UltraLightBrowser-$tag-Linux-Arch-x86_64.pkg.tar.zst"
+          pkg=$(ls linux/packaging/ultralightbrowser-git-*-x86_64.pkg.tar.zst | grep -v -- '-debug-' | head -1)
+          cp "$pkg" "out/UltraLightBrowser-$tag-Linux-Arch-x86_64.pkg.tar.zst"
           ls -l out
       - name: Upload Linux package
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
