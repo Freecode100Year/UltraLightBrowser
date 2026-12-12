@@ -2,7 +2,9 @@
 
 #include <algorithm>
 #include <fstream>
+#include <mutex>
 #include <set>
+#include <shared_mutex>
 #include <sstream>
 #include <nlohmann/json.hpp>
 
@@ -171,6 +173,48 @@ Library::Library(std::filesystem::path directory) : m_dir(std::move(directory)) 
     m_folders = {kFavoritesFolder, kBookmarksFolder};
 }
 
+// ---------------------------------------------------------------- locking accessors
+
+std::vector<std::string> Library::Folders() const {
+    std::shared_lock lock(m_mutex);
+    return m_folders;
+}
+
+std::vector<Bookmark> Library::Bookmarks() const {
+    std::shared_lock lock(m_mutex);
+    return m_bookmarks;
+}
+
+std::vector<ReadingItem> Library::ReadingList() const {
+    std::shared_lock lock(m_mutex);
+    return m_reading;
+}
+
+std::vector<TabGroup> Library::Groups() const {
+    std::shared_lock lock(m_mutex);
+    return m_groups;
+}
+
+std::size_t Library::HistorySize() const {
+    std::shared_lock lock(m_mutex);
+    return m_history.size();
+}
+
+std::size_t Library::SiteCount() const {
+    std::shared_lock lock(m_mutex);
+    return m_sites.size();
+}
+
+bool Library::IsDirty() const {
+    std::shared_lock lock(m_mutex);
+    return m_dirtyLibrary;
+}
+
+void Library::MarkDirty() {
+    std::unique_lock lock(m_mutex);
+    m_dirtyLibrary = true;
+}
+
 std::string Library::HostOf(const std::string& url) {
     const auto scheme = url.find("://");
     if (scheme == std::string::npos) return {};
@@ -195,7 +239,7 @@ bool Library::IsWebUrl(const std::string& url) {
     return lower.rfind("http://", 0) == 0 || lower.rfind("https://", 0) == 0;
 }
 
-std::string Library::NewId(std::int64_t now) {
+std::string Library::NewIdLocked(std::int64_t now) {
     std::ostringstream ss;
     ss << std::hex << now << '-' << ++m_idCounter;
     return ss.str();
@@ -204,8 +248,9 @@ std::string Library::NewId(std::int64_t now) {
 // ---------------------------------------------------------------- persistence
 
 void Library::Load() {
+    std::unique_lock lock(m_mutex);
     m_dirtyLibrary = false;
-    LoadLibraryFile();
+    LoadLibraryFileLocked();
     // History, site settings and the old session / privacy stores only ever live in
     // memory; files left by earlier versions are removed.
     std::error_code ec;
@@ -215,12 +260,12 @@ void Library::Load() {
     }
 }
 
-void Library::LoadLibraryFile() {
+void Library::LoadLibraryFileLocked() {
     json root;
     if (!ReadJson(m_dir / "library.json", root) || !root.is_object()) return;
     if (root.contains("folders") && root["folders"].is_array()) {
         for (const auto& f : root["folders"]) {
-            if (f.is_string()) AddFolder(f.get<std::string>());
+            if (f.is_string()) AddFolderLocked(f.get<std::string>());
         }
     }
     if (root.contains("bookmarks") && root["bookmarks"].is_array()) {
@@ -278,13 +323,28 @@ bool Library::WriteFileAtomic(const std::filesystem::path& path, const std::stri
 }
 
 bool Library::Save() {
+    std::vector<std::pair<std::filesystem::path, std::string>> snapshot;
+    {
+        std::unique_lock lock(m_mutex);
+        snapshot = TakeSnapshotLocked();
+    }
+    // The files are written with the lock released: a slow or failing disk must not
+    // block the UI thread's library reads behind a serialization pass.
     bool ok = true;
-    for (const auto& [path, data] : TakeSnapshot()) ok = WriteFileAtomic(path, data) && ok;
-    if (!ok) m_dirtyLibrary = true;
+    for (const auto& [path, data] : snapshot) ok = WriteFileAtomic(path, data) && ok;
+    if (!ok) {
+        std::unique_lock lock(m_mutex);
+        m_dirtyLibrary = true;
+    }
     return ok;
 }
 
 std::vector<std::pair<std::filesystem::path, std::string>> Library::TakeSnapshot() {
+    std::unique_lock lock(m_mutex);
+    return TakeSnapshotLocked();
+}
+
+std::vector<std::pair<std::filesystem::path, std::string>> Library::TakeSnapshotLocked() {
     std::vector<std::pair<std::filesystem::path, std::string>> out;
     if (m_dirtyLibrary) {
         json root;
@@ -311,6 +371,11 @@ std::vector<std::pair<std::filesystem::path, std::string>> Library::TakeSnapshot
 // ---------------------------------------------------------------- bookmarks
 
 bool Library::AddFolder(const std::string& rawName) {
+    std::unique_lock lock(m_mutex);
+    return AddFolderLocked(rawName);
+}
+
+bool Library::AddFolderLocked(const std::string& rawName) {
     const std::string name = Clip(Trim(rawName), 128);
     if (name.empty() || std::find(m_folders.begin(), m_folders.end(), name) != m_folders.end()) return false;
     m_folders.push_back(name);
@@ -319,6 +384,7 @@ bool Library::AddFolder(const std::string& rawName) {
 }
 
 bool Library::RenameFolder(const std::string& from, const std::string& rawTo) {
+    std::unique_lock lock(m_mutex);
     const std::string to = Clip(Trim(rawTo), 128);
     if (from == kFavoritesFolder || from == kBookmarksFolder || to.empty()) return false;
     auto it = std::find(m_folders.begin(), m_folders.end(), from);
@@ -330,6 +396,7 @@ bool Library::RenameFolder(const std::string& from, const std::string& rawTo) {
 }
 
 bool Library::RemoveFolder(const std::string& name) {
+    std::unique_lock lock(m_mutex);
     if (name == kFavoritesFolder || name == kBookmarksFolder) return false;
     auto it = std::find(m_folders.begin(), m_folders.end(), name);
     if (it == m_folders.end()) return false;
@@ -340,15 +407,21 @@ bool Library::RemoveFolder(const std::string& name) {
 }
 
 std::vector<Bookmark> Library::BookmarksIn(const std::string& folder) const {
+    std::shared_lock lock(m_mutex);
     std::vector<Bookmark> out;
     for (const auto& b : m_bookmarks) if (b.folder == folder) out.push_back(b);
     return out;
 }
 
 std::string Library::AddBookmark(const std::string& title, const std::string& url, const std::string& folder, std::int64_t now) {
+    std::unique_lock lock(m_mutex);
+    return AddBookmarkLocked(title, url, folder, now);
+}
+
+std::string Library::AddBookmarkLocked(const std::string& title, const std::string& url, const std::string& folder, std::int64_t now) {
     if (url.empty() || url.size() > kMaxUrl) return {};
     Bookmark b;
-    b.id = NewId(now);
+    b.id = NewIdLocked(now);
     b.title = Clip(Trim(title).empty() ? url : Trim(title), kMaxTitle);
     b.url = url;
     b.folder = std::find(m_folders.begin(), m_folders.end(), folder) != m_folders.end() ? folder : kBookmarksFolder;
@@ -359,6 +432,7 @@ std::string Library::AddBookmark(const std::string& title, const std::string& ur
 }
 
 bool Library::UpdateBookmark(const std::string& id, const std::string& title, const std::string& url, const std::string& folder) {
+    std::unique_lock lock(m_mutex);
     for (auto& b : m_bookmarks) {
         if (b.id != id) continue;
         if (!url.empty() && url.size() <= kMaxUrl) b.url = url;
@@ -371,6 +445,7 @@ bool Library::UpdateBookmark(const std::string& id, const std::string& title, co
 }
 
 bool Library::RemoveBookmark(const std::string& id) {
+    std::unique_lock lock(m_mutex);
     const auto it = std::find_if(m_bookmarks.begin(), m_bookmarks.end(), [&](const Bookmark& b) { return b.id == id; });
     if (it == m_bookmarks.end()) return false;
     m_bookmarks.erase(it);
@@ -379,6 +454,7 @@ bool Library::RemoveBookmark(const std::string& id) {
 }
 
 bool Library::MoveBookmark(const std::string& id, const std::string& beforeId) {
+    std::unique_lock lock(m_mutex);
     const auto it = std::find_if(m_bookmarks.begin(), m_bookmarks.end(), [&](const Bookmark& b) { return b.id == id; });
     if (it == m_bookmarks.end() || id == beforeId) return false;
     Bookmark moved = *it;
@@ -390,12 +466,14 @@ bool Library::MoveBookmark(const std::string& id, const std::string& beforeId) {
     return true;
 }
 
-const Bookmark* Library::FindBookmarkByUrl(const std::string& url) const {
-    for (const auto& b : m_bookmarks) if (b.url == url) return &b;
-    return nullptr;
+std::optional<Bookmark> Library::FindBookmarkByUrl(const std::string& url) const {
+    std::shared_lock lock(m_mutex);
+    for (const auto& b : m_bookmarks) if (b.url == url) return b;
+    return std::nullopt;
 }
 
 int Library::ImportNetscapeHtml(const std::string& html, std::int64_t now) {
+    std::unique_lock lock(m_mutex);
     // Walk <H3> folder headings and <A HREF> links; nested folders are flattened to
     // the innermost heading, top-level links go to the default folder.
     std::vector<std::string> folderStack;
@@ -456,15 +534,16 @@ int Library::ImportNetscapeHtml(const std::string& html, std::int64_t now) {
                 lower == "书签栏" || lower == "favorites" || lower == "个人收藏") {
                 folder = kFavoritesFolder;
             }
-            AddFolder(folder);
+            AddFolderLocked(folder);
             if (!existing.insert(folder + "\n" + url).second) continue;
-            if (!AddBookmark(title, url, folder, now).empty()) ++imported;
+            if (!AddBookmarkLocked(title, url, folder, now).empty()) ++imported;
         }
     }
     return imported;
 }
 
 std::string Library::ExportNetscapeHtml() const {
+    std::shared_lock lock(m_mutex);
     std::ostringstream ss;
     ss << "<!DOCTYPE NETSCAPE-Bookmark-file-1>\n"
           "<META HTTP-EQUIV=\"Content-Type\" CONTENT=\"text/html; charset=UTF-8\">\n"
@@ -487,6 +566,7 @@ std::string Library::ExportNetscapeHtml() const {
 // ---------------------------------------------------------------- reading list
 
 std::string Library::AddReading(const std::string& title, const std::string& url, std::int64_t now) {
+    std::unique_lock lock(m_mutex);
     if (url.empty() || url.size() > kMaxUrl) return {};
     for (auto& r : m_reading) {
         if (r.url == url) {
@@ -496,13 +576,14 @@ std::string Library::AddReading(const std::string& title, const std::string& url
             return r.id;
         }
     }
-    ReadingItem item{NewId(now), Clip(Trim(title).empty() ? url : Trim(title), kMaxTitle), url, now, false};
+    ReadingItem item{NewIdLocked(now), Clip(Trim(title).empty() ? url : Trim(title), kMaxTitle), url, now, false};
     m_reading.insert(m_reading.begin(), item);
     m_dirtyLibrary = true;
     return item.id;
 }
 
 bool Library::RemoveReading(const std::string& id) {
+    std::unique_lock lock(m_mutex);
     const auto it = std::find_if(m_reading.begin(), m_reading.end(), [&](const ReadingItem& r) { return r.id == id; });
     if (it == m_reading.end()) return false;
     m_reading.erase(it);
@@ -511,6 +592,7 @@ bool Library::RemoveReading(const std::string& id) {
 }
 
 bool Library::SetRead(const std::string& id, bool read) {
+    std::unique_lock lock(m_mutex);
     for (auto& r : m_reading) {
         if (r.id == id) {
             if (r.read != read) { r.read = read; m_dirtyLibrary = true; }
@@ -521,6 +603,7 @@ bool Library::SetRead(const std::string& id, bool read) {
 }
 
 void Library::MarkReadByUrl(const std::string& url) {
+    std::unique_lock lock(m_mutex);
     for (auto& r : m_reading) {
         if (r.url == url && !r.read) { r.read = true; m_dirtyLibrary = true; }
     }
@@ -529,6 +612,7 @@ void Library::MarkReadByUrl(const std::string& url) {
 // ---------------------------------------------------------------- history
 
 void Library::RecordVisit(const std::string& url, const std::string& title, std::int64_t now) {
+    std::unique_lock lock(m_mutex);
     if (!IsWebUrl(url) || url.size() > kMaxUrl) return;
     const auto it = m_historyIndex.find(url);
     if (it != m_historyIndex.end()) {
@@ -539,11 +623,12 @@ void Library::RecordVisit(const std::string& url, const std::string& title, std:
     } else {
         m_historyIndex[url] = m_history.size();
         m_history.push_back({url, Clip(title, kMaxTitle), now, 1});
-        if (m_history.size() > kMaxHistory + kMaxHistory / 10) PruneHistory();
+        if (m_history.size() > kMaxHistory + kMaxHistory / 10) PruneHistoryLocked();
     }
 }
 
 void Library::UpdateTitle(const std::string& url, const std::string& title) {
+    std::unique_lock lock(m_mutex);
     const auto it = m_historyIndex.find(url);
     if (it == m_historyIndex.end() || title.empty()) return;
     auto& e = m_history[it->second];
@@ -553,7 +638,7 @@ void Library::UpdateTitle(const std::string& url, const std::string& title) {
     }
 }
 
-void Library::PruneHistory() {
+void Library::PruneHistoryLocked() {
     std::sort(m_history.begin(), m_history.end(), [](const HistoryEntry& a, const HistoryEntry& b) { return a.last > b.last; });
     if (!m_history.empty()) {
         const std::int64_t newest = m_history.front().last;
@@ -566,6 +651,7 @@ void Library::PruneHistory() {
 }
 
 std::vector<HistoryEntry> Library::QueryHistory(const std::string& query, std::size_t limit) const {
+    std::shared_lock lock(m_mutex);
     const std::string q = Lower(Trim(query));
     std::vector<HistoryEntry> out;
     for (const auto& e : m_history) {
@@ -579,6 +665,7 @@ std::vector<HistoryEntry> Library::QueryHistory(const std::string& query, std::s
 }
 
 bool Library::RemoveHistory(const std::string& url) {
+    std::unique_lock lock(m_mutex);
     const auto it = m_historyIndex.find(url);
     if (it == m_historyIndex.end()) return false;
     m_history.erase(m_history.begin() + static_cast<std::ptrdiff_t>(it->second));
@@ -588,6 +675,7 @@ bool Library::RemoveHistory(const std::string& url) {
 }
 
 void Library::ClearHistory(std::int64_t since) {
+    std::unique_lock lock(m_mutex);
     if (since <= 0) {
         m_history.clear();
     } else {
@@ -599,6 +687,7 @@ void Library::ClearHistory(std::int64_t since) {
 }
 
 std::vector<Suggestion> Library::Suggest(const std::string& query, std::size_t limit) const {
+    std::shared_lock lock(m_mutex);
     const std::string q = Lower(Trim(query));
     if (q.empty()) return {};
     struct Scored { Suggestion s; double score; };
@@ -641,8 +730,9 @@ std::vector<Suggestion> Library::Suggest(const std::string& query, std::size_t l
 // ---------------------------------------------------------------- tab groups
 
 std::string Library::SaveGroup(const std::string& name, const std::vector<SavedTab>& tabs, std::int64_t now) {
+    std::unique_lock lock(m_mutex);
     TabGroup g;
-    g.id = NewId(now);
+    g.id = NewIdLocked(now);
     g.name = Clip(Trim(name).empty() ? std::string("标签组") : Trim(name), kMaxTitle);
     for (const auto& t : tabs) {
         if (IsWebUrl(t.url)) g.tabs.push_back({Clip(t.title, kMaxTitle), Clip(t.url, kMaxUrl)});
@@ -655,6 +745,7 @@ std::string Library::SaveGroup(const std::string& name, const std::vector<SavedT
 }
 
 bool Library::RenameGroup(const std::string& id, const std::string& name) {
+    std::unique_lock lock(m_mutex);
     for (auto& g : m_groups) {
         if (g.id == id && !Trim(name).empty()) {
             g.name = Clip(Trim(name), kMaxTitle);
@@ -666,6 +757,7 @@ bool Library::RenameGroup(const std::string& id, const std::string& name) {
 }
 
 bool Library::RemoveGroup(const std::string& id) {
+    std::unique_lock lock(m_mutex);
     const auto it = std::find_if(m_groups.begin(), m_groups.end(), [&](const TabGroup& g) { return g.id == id; });
     if (it == m_groups.end()) return false;
     m_groups.erase(it);
@@ -673,33 +765,39 @@ bool Library::RemoveGroup(const std::string& id) {
     return true;
 }
 
-const TabGroup* Library::FindGroup(const std::string& id) const {
-    for (const auto& g : m_groups) if (g.id == id) return &g;
-    return nullptr;
+std::optional<TabGroup> Library::FindGroup(const std::string& id) const {
+    std::shared_lock lock(m_mutex);
+    for (const auto& g : m_groups) if (g.id == id) return g;
+    return std::nullopt;
 }
 
 // ---------------------------------------------------------------- sites
 
 SiteSettings Library::Site(const std::string& host) const {
+    std::shared_lock lock(m_mutex);
     const auto it = m_sites.find(host);
     return it != m_sites.end() ? it->second : SiteSettings{};
 }
 
 void Library::SetSite(const std::string& host, const SiteSettings& settings) {
+    std::unique_lock lock(m_mutex);
     if (host.empty()) return;
     if (settings.IsDefault()) m_sites.erase(host);
     else m_sites[host] = settings;
 }
 
 void Library::ClearSite(const std::string& host) {
+    std::unique_lock lock(m_mutex);
     m_sites.erase(host);
 }
 
 void Library::ClearSites() {
+    std::unique_lock lock(m_mutex);
     m_sites.clear();
 }
 
 std::vector<std::string> Library::HostsWithAdblockOff() const {
+    std::shared_lock lock(m_mutex);
     std::vector<std::string> hosts;
     for (const auto& [host, settings] : m_sites) {
         if (!settings.adblock) hosts.push_back(host);

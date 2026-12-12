@@ -279,7 +279,7 @@ void MainWindow::ShowShareMenu() {
     const Tab* tab = ActiveTab();
     if (!tab || DisplayUrl(*tab).empty()) return;
     const std::string url = StringUtils::WideToUtf8(DisplayUrl(*tab));
-    const bool bookmarked = AppShell::Instance().Lib().FindBookmarkByUrl(url) != nullptr;
+    const bool bookmarked = AppShell::Instance().Lib().FindBookmarkByUrl(url).has_value();
     HMENU m = CreatePopupMenu();
     AppendItem(m, IDM_SHARE_COPY_URL, L"拷贝链接", Icon::Copy);
     AppendItem(m, IDM_ADD_BOOKMARK, bookmarked ? L"添加书签…\tCtrl+D" : L"添加书签…\tCtrl+D", Icon::Bookmark);

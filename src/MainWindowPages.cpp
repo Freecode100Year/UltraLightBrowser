@@ -850,7 +850,7 @@ void MainWindow::HandlePageMessage(ICoreWebView2* source, const std::wstring& ra
             if (result.get<std::string>().empty()) throw std::runtime_error("没有可保存的网页标签");
             libraryChanged = true;
         } else if (cmd == "openGroup") {
-            if (const TabGroup* g = lib.FindGroup(Arg(args, "id"))) {
+            if (const auto g = lib.FindGroup(Arg(args, "id"))) {
                 const std::vector<SavedTab> tabs = g->tabs;  // copy: opening tabs may touch the library
                 bool first = true;
                 for (const auto& t : tabs) {
