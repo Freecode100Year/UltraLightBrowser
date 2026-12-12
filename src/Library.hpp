@@ -9,6 +9,9 @@
 #include <cstdint>
 #include <filesystem>
 #include <map>
+#include <mutex>
+#include <optional>
+#include <shared_mutex>
 #include <string>
 #include <vector>
 
@@ -82,26 +85,29 @@ public:
     // the files on another thread with WriteFileAtomic.
     std::vector<std::pair<std::filesystem::path, std::string>> TakeSnapshot();
     static bool WriteFileAtomic(const std::filesystem::path& path, const std::string& data);
-    bool IsDirty() const { return m_dirtyLibrary; }
-    void MarkDirty() { m_dirtyLibrary = true; }
+    bool IsDirty() const;
+    void MarkDirty();
 
     // Bookmarks
-    const std::vector<std::string>& Folders() const { return m_folders; }
+    // Accessors return copies: the store is mutated on the UI thread while worker
+    // threads read it to build the built-in pages (see m_mutex below).
+    std::vector<std::string> Folders() const;
     bool AddFolder(const std::string& name);
     bool RenameFolder(const std::string& from, const std::string& to);
     bool RemoveFolder(const std::string& name);  // bookmarks move to the default folder
-    const std::vector<Bookmark>& Bookmarks() const { return m_bookmarks; }
+    std::vector<Bookmark> Bookmarks() const;
     std::vector<Bookmark> BookmarksIn(const std::string& folder) const;
     std::string AddBookmark(const std::string& title, const std::string& url, const std::string& folder, std::int64_t now);
     bool UpdateBookmark(const std::string& id, const std::string& title, const std::string& url, const std::string& folder);
     bool RemoveBookmark(const std::string& id);
     bool MoveBookmark(const std::string& id, const std::string& beforeId);
-    const Bookmark* FindBookmarkByUrl(const std::string& url) const;
+    // Returns a copy; a pointer into the store would dangle once the lock is released.
+    std::optional<Bookmark> FindBookmarkByUrl(const std::string& url) const;
     int ImportNetscapeHtml(const std::string& html, std::int64_t now);
     std::string ExportNetscapeHtml() const;
 
     // Reading list
-    const std::vector<ReadingItem>& ReadingList() const { return m_reading; }
+    std::vector<ReadingItem> ReadingList() const;
     std::string AddReading(const std::string& title, const std::string& url, std::int64_t now);
     bool RemoveReading(const std::string& id);
     bool SetRead(const std::string& id, bool read);
@@ -113,17 +119,17 @@ public:
     std::vector<HistoryEntry> QueryHistory(const std::string& query, std::size_t limit) const;
     bool RemoveHistory(const std::string& url);
     void ClearHistory(std::int64_t since);  // removes visits at or after `since` (0 = all)
-    std::size_t HistorySize() const { return m_history.size(); }
+    std::size_t HistorySize() const;
 
     // Address bar suggestions from bookmarks and history
     std::vector<Suggestion> Suggest(const std::string& query, std::size_t limit) const;
 
     // Tab groups
-    const std::vector<TabGroup>& Groups() const { return m_groups; }
+    std::vector<TabGroup> Groups() const;
     std::string SaveGroup(const std::string& name, const std::vector<SavedTab>& tabs, std::int64_t now);
     bool RenameGroup(const std::string& id, const std::string& name);
     bool RemoveGroup(const std::string& id);
-    const TabGroup* FindGroup(const std::string& id) const;
+    std::optional<TabGroup> FindGroup(const std::string& id) const;
 
     // Per-site settings, keyed by host
     SiteSettings Site(const std::string& host) const;
@@ -132,15 +138,21 @@ public:
     void ClearSites();
     // Hosts whose content blocker was switched off in "此网站的设置".
     std::vector<std::string> HostsWithAdblockOff() const;
-    std::size_t SiteCount() const { return m_sites.size(); }
+    std::size_t SiteCount() const;
 
     static std::string HostOf(const std::string& url);
     static bool IsWebUrl(const std::string& url);
 
 private:
-    std::string NewId(std::int64_t now);
-    void PruneHistory();
-    void LoadLibraryFile();
+    // Name suffix: runs with m_mutex already held. Needed because some public
+    // methods call each other (Load -> import, Save -> snapshot, import -> add).
+    std::string NewIdLocked(std::int64_t now);
+    void PruneHistoryLocked();
+    void LoadLibraryFileLocked();
+    bool AddFolderLocked(const std::string& rawName);
+    std::string AddBookmarkLocked(const std::string& title, const std::string& url,
+                                  const std::string& folder, std::int64_t now);
+    std::vector<std::pair<std::filesystem::path, std::string>> TakeSnapshotLocked();
 
     std::filesystem::path m_dir;
     std::vector<std::string> m_folders;
@@ -153,6 +165,11 @@ private:
     std::uint64_t m_idCounter = 0;
 
     bool m_dirtyLibrary = false;
+
+    // Guards every member above: shared for the const queries, exclusive for the
+    // mutations. Deliberately NOT recursive - the public methods never call each
+    // other, the *Locked helpers are the only re-entry point.
+    mutable std::shared_mutex m_mutex;
 };
 
 } // namespace UltraLight
