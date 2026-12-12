@@ -9,7 +9,7 @@
 </p>
 
 <p align="center">
-  <a href="https://dl.freedom8964.com/"><img src="https://img.shields.io/badge/下载-v2.10.5-blue" alt="下载"></a>
+  <a href="https://dl.freedom8964.com/"><img src="https://img.shields.io/badge/下载-v2.10.6-blue" alt="下载"></a>
   <a href="https://github.com/Freecode100Year/UltraLightBrowser"><img src="https://img.shields.io/badge/源码-GitHub-181717?logo=github" alt="GitHub"></a>
   <a href="https://gitlab.com/sj9292008133/UltraLightBrowser"><img src="https://img.shields.io/badge/源码-GitLab-fc6d26?logo=gitlab" alt="GitLab"></a>
   <img src="https://img.shields.io/badge/Windows-10%20%7C%2011%20x64-0078d4?logo=windows" alt="Windows">
@@ -100,7 +100,7 @@ UltraLightBrowser 把这些问题放在一个浏览器里解决：**不用安装
 需要 Windows 10/11 x64 和 [WebView2 Runtime](https://developer.microsoft.com/microsoft-edge/webview2/)（Windows 11 已自带）。下载后建议校验：
 
 ```powershell
-Get-FileHash .\UltraLightBrowser-v2.10.5-Windows-x64.exe -Algorithm SHA256   # 与 SHA256SUMS.txt 对比
+Get-FileHash .\UltraLightBrowser-v2.10.6-Windows-x64.exe -Algorithm SHA256   # 与 SHA256SUMS.txt 对比
 ```
 
 Windows 版在 GitHub 的 Windows 虚拟机上用 Visual Studio 编译，C 运行库静态链接，不用另装 VC++ 运行库。
@@ -529,7 +529,12 @@ tests/                       单元测试、页面资源检查、Windows 界面�
 
 ## 最近更新
 
-- **合并 Omarchy 版（主分支，未发布）**：
+- **v2.10.6**：Windows、Linux（Omarchy）、Android 三端统一维护与发布：
+  - 发布流程统一：打标签后由同一个 GitHub Actions 流程构建 Windows 的 exe / zip、Linux 的 Arch 软件包和 Android 的 APK（每种 CPU 一个，另有通用版），一起发布到 Releases，并附统一的 `SHA256SUMS.txt` 和构建来源证明。
+  - 版本号单一来源：`tools/versions.py set X.Y.Z` 一次更新 CMake、PKGBUILD、Linux 外壳和 README，CI 会检查各处一致。
+  - CI 现在覆盖三个平台：新增 Linux（Arch 容器里编译 GTK 外壳并打包）和 Android（构建 R8 压缩的 release 包）。Dependabot 增加 Gradle 依赖跟踪。
+  - 修复 Linux 版无法编译的问题：`ulb-cef` 的 `bindgen` 0.73 升级与 `syn` 冲突，回到 0.72（此前 Linux 外壳不在 CI 里，没有被发现）。
+  - 合并 Omarchy 版：
   - 原独立仓库 [UltraLightBrowser-Omarchy](https://github.com/Freecode100Year/UltraLightBrowser-Omarchy) 并入本仓库，Windows、Linux（Arch / Omarchy）、Android 三个版本统一在 `UltraLightBrowser` 一个项目里维护；Linux 版新增 Omarchy 主题实时同步、Wayland 输入法（IME）支持、GPU 软件渲染回退和完整的菜单 / 快捷键接线，并带入 `install.sh` 一键安装脚本。
   - Linux 版保持 Omarchy 版的取舍：不含「六四事件（离线版）」和「后台标签页自动挂起」，对应的 `f8964_pack` 模块已从 `linux/ulb-core` 移除（Windows 版不受影响）。
   - 开始把 Windows 版的 C++ 逻辑层迁到共用的 Rust 核心（`linux/ulb-core`）：新增静态库 `rust/ulb-ffi`（C ABI），Windows 版的扩展包解析（`ExtensionPackage`）已改为调用 Rust；广告规则的 C 接口也移入该库。
