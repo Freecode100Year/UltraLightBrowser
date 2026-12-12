@@ -95,6 +95,31 @@ jobs:
           gradle --version
           android/build-apk.sh release
 
+  version-consistency:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Every platform declares the same release version
+        run: python3 tools/versions.py check
+
+  linux-build:
+    runs-on: ubuntu-latest
+    container: archlinux:latest
+    steps:
+      - name: Install Arch toolchain and libraries
+        run: pacman -Syu --noconfirm --needed base-devel git sudo cef gtk4 libpipewire unzip clang pkgconf rust go
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: ulb-core tests and lints
+        run: |
+          cargo test --manifest-path linux/Cargo.toml -p ulb-core --locked
+          cargo clippy --manifest-path linux/Cargo.toml -p ulb-core --all-targets --locked -- -D warnings
+      - name: Build the Arch package (compiles ulb-linux and the WARP helper)
+        run: |
+          useradd -m builder
+          chown -R builder:builder .
+          su builder -c 'cd linux/packaging && makepkg -f --noconfirm --nodeps'
+          ls -l linux/packaging/*.pkg.tar.zst
+
   windows-build:
     runs-on: windows-2022
     strategy:
