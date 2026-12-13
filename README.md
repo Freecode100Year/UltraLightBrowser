@@ -9,7 +9,7 @@
 </p>
 
 <p align="center">
-  <a href="https://dl.freedom8964.com/"><img src="https://img.shields.io/badge/下载-v2.10.6-blue" alt="下载"></a>
+  <a href="https://dl.freedom8964.com/"><img src="https://img.shields.io/badge/下载-v2.10.7-blue" alt="下载"></a>
   <a href="https://github.com/Freecode100Year/UltraLightBrowser"><img src="https://img.shields.io/badge/源码-GitHub-181717?logo=github" alt="GitHub"></a>
   <a href="https://gitlab.com/sj9292008133/UltraLightBrowser"><img src="https://img.shields.io/badge/源码-GitLab-fc6d26?logo=gitlab" alt="GitLab"></a>
   <img src="https://img.shields.io/badge/Windows-10%20%7C%2011%20x64-0078d4?logo=windows" alt="Windows">
@@ -100,7 +100,7 @@ UltraLightBrowser 把这些问题放在一个浏览器里解决：**不用安装
 需要 Windows 10/11 x64 和 [WebView2 Runtime](https://developer.microsoft.com/microsoft-edge/webview2/)（Windows 11 已自带）。下载后建议校验：
 
 ```powershell
-Get-FileHash .\UltraLightBrowser-v2.10.6-Windows-x64.exe -Algorithm SHA256   # 与 SHA256SUMS.txt 对比
+Get-FileHash .\UltraLightBrowser-v2.10.7-Windows-x64.exe -Algorithm SHA256   # 与 SHA256SUMS.txt 对比
 ```
 
 Windows 版在 GitHub 的 Windows 虚拟机上用 Visual Studio 编译，C 运行库静态链接，不用另装 VC++ 运行库。
@@ -529,6 +529,9 @@ tests/                       单元测试、页面资源检查、Windows 界面�
 
 ## 最近更新
 
+- **v2.10.7**：
+  - 修复 Windows 版书签库（`Library`）的多线程数据竞争：书签、历史、阅读列表、标签组现在由读写锁保护，磁盘读写放在锁外，避免界面线程与后台线程同时访问时的崩溃或数据错乱。在压力测试中，修复前 ThreadSanitizer 报告 10 处数据竞争，修复后为 0。
+  - Dependabot 不再提议 `bindgen` 0.73 及以上的升级（会与 `syn` 3 冲突，导致 Linux 外壳无法编译）；`serde` 升到 1.0.230。
 - **v2.10.6**：Windows、Linux（Omarchy）、Android 三端统一维护与发布：
   - 发布流程统一：打标签后由同一个 GitHub Actions 流程构建 Windows 的 exe / zip、Linux 的 Arch 软件包和 Android 的 APK（每种 CPU 一个，另有通用版），一起发布到 Releases，并附统一的 `SHA256SUMS.txt` 和构建来源证明。
   - 版本号单一来源：`tools/versions.py set X.Y.Z` 一次更新 CMake、PKGBUILD、Linux 外壳和 README，CI 会检查各处一致。

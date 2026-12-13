@@ -9,6 +9,11 @@ updates:
     directory: "/linux"
     schedule:
       interval: "weekly"
+    ignore:
+      # bindgen 0.73 pulls in syn 3 and breaks the ulb-linux build.
+      # Revisit once the rest of the dependency tree supports syn 3.
+      - dependency-name: "bindgen"
+        versions: [">=0.73"]
 
   - package-ecosystem: "cargo"
     directory: "/rust/adblock"
