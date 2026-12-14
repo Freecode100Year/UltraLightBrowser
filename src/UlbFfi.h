@@ -17,6 +17,11 @@ char* ulb_ext_read_manifest(const char* dir, size_t len);   // JSON object, or N
 int64_t ulb_ext_crx_zip_offset(const uint8_t* data, size_t len);  // -1 if not a CRX/ZIP
 char* ulb_ext_page_path(const char* page, size_t len);      // "" if unsafe, or NULL
 
+// User scripts: header parsing and URL rules.
+char* ulb_us_match_to_regex(const char* pattern, size_t len);    // "" if invalid
+char* ulb_us_include_to_regex(const char* pattern, size_t len);  // "" if empty
+char* ulb_us_parse_meta(const char* source, size_t len);         // JSON object, NULL if no ==UserScript== block
+
 #ifdef __cplusplus
 }
 #endif

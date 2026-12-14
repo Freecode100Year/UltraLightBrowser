@@ -161,6 +161,73 @@ pub unsafe extern "C" fn ulb_ext_page_path(page: *const c_char, len: usize) -> *
         .unwrap_or(std::ptr::null_mut())
 }
 
+// ---- User scripts ------------------------------------------------------------
+
+/// Like `read_utf8`, but bytes that are not UTF-8 (a script saved as GBK, say) become
+/// U+FFFD instead of making the whole text vanish.
+unsafe fn read_lossy<'a>(ptr: *const c_char, len: usize) -> std::borrow::Cow<'a, str> {
+    if ptr.is_null() {
+        return std::borrow::Cow::Borrowed("");
+    }
+    String::from_utf8_lossy(slice::from_raw_parts(ptr as *const u8, len))
+}
+
+/// `@match` pattern as an ECMAScript regex source ("" if the pattern is invalid).
+///
+/// # Safety
+/// `pattern` must be null or valid for reads of `len` bytes.
+#[no_mangle]
+pub unsafe extern "C" fn ulb_us_match_to_regex(pattern: *const c_char, len: usize) -> *mut c_char {
+    let p = read_lossy(pattern, len).into_owned();
+    catch_unwind(|| into_c_string(ulb_core::user_scripts::match_to_regex(&p)))
+        .unwrap_or(std::ptr::null_mut())
+}
+
+/// `@include` glob (or `/regex/`) as an ECMAScript regex source ("" if empty).
+///
+/// # Safety
+/// `pattern` must be null or valid for reads of `len` bytes.
+#[no_mangle]
+pub unsafe extern "C" fn ulb_us_include_to_regex(pattern: *const c_char, len: usize) -> *mut c_char {
+    let p = read_lossy(pattern, len).into_owned();
+    catch_unwind(|| into_c_string(ulb_core::user_scripts::include_to_regex(&p)))
+        .unwrap_or(std::ptr::null_mut())
+}
+
+/// Reads the `==UserScript==` block of `source`. Returns null when there is none
+/// (or on an internal failure). Otherwise a JSON object: `name`, `ns`, `version`,
+/// `description`, `matches`, `includes`, `excludes`, `runAt`, `noframes`, `ignored`
+/// and `error` ("" when the script is usable).
+///
+/// # Safety
+/// `source` must be null or valid for reads of `len` bytes.
+#[no_mangle]
+pub unsafe extern "C" fn ulb_us_parse_meta(source: *const c_char, len: usize) -> *mut c_char {
+    let src = read_lossy(source, len).into_owned();
+    catch_unwind(|| {
+        let Some((m, error)) = ulb_core::user_scripts::parse_meta_lenient(&src) else {
+            return std::ptr::null_mut();
+        };
+        into_c_string(
+            serde_json::json!({
+                "name": m.name,
+                "ns": m.ns,
+                "version": m.version,
+                "description": m.description,
+                "matches": m.matches,
+                "includes": m.includes,
+                "excludes": m.excludes,
+                "runAt": m.run_at,
+                "noframes": m.noframes,
+                "ignored": m.ignored,
+                "error": error.unwrap_or_default(),
+            })
+            .to_string(),
+        )
+    })
+    .unwrap_or(std::ptr::null_mut())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -218,5 +285,40 @@ mod tests {
         assert_eq!(json["proxy"], true);
         assert_eq!(json["error"], "");
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn user_script_parsing_crosses_the_c_boundary() {
+        let re = "https://*.example.com/a?b/*";
+        assert_eq!(
+            take(unsafe { ulb_us_match_to_regex(re.as_ptr().cast(), re.len()) }),
+            "^https://([^/]*\\.)?example\\.com(:\\d+)?\\/a\\?b\\/.*$"
+        );
+        assert_eq!(
+            take(unsafe { ulb_us_match_to_regex(b"ftp://x/*".as_ptr().cast(), 9) }),
+            ""
+        );
+        let inc = "*";
+        assert_eq!(
+            take(unsafe { ulb_us_include_to_regex(inc.as_ptr().cast(), 1) }),
+            "^(https?|file)://"
+        );
+        let none = "alert(1)";
+        assert!(unsafe { ulb_us_parse_meta(none.as_ptr().cast(), none.len()) }.is_null());
+        let src = "// ==UserScript==\n// @name 你好\n// @match https://a.com/*\n// @match nonsense\n// @require x\n// ==/UserScript==\n";
+        let v: serde_json::Value =
+            serde_json::from_str(&take(unsafe { ulb_us_parse_meta(src.as_ptr().cast(), src.len()) }))
+                .unwrap();
+        assert_eq!(v["name"], "你好");
+        assert_eq!(v["matches"].as_array().unwrap().len(), 2);
+        assert_eq!(v["error"], "无法识别的 @match：nonsense");
+        assert_eq!(v["ignored"][0], "@require");
+        // A script saved in a legacy encoding still has its header read.
+        let mut gbk = b"// ==UserScript==\n// @name \xc4\xe3\n// @match https://a.com/*\n// ==/UserScript==\n".to_vec();
+        gbk.push(b'\n');
+        let v: serde_json::Value =
+            serde_json::from_str(&take(unsafe { ulb_us_parse_meta(gbk.as_ptr().cast(), gbk.len()) }))
+                .unwrap();
+        assert_eq!(v["error"], "");
     }
 }
