@@ -95,8 +95,23 @@ static void TestSaveLoad() {
     CHECK(t.Selected() == LineStore::kPublic);
 }
 
+// A damaged or hand-edited lines.dat must never take the browser down.
+void TestDamagedFiles() {
+    LineStore t;
+    CHECK(t.Load(R"({"lines":[{"id":"l1","link":"vless://u@a.com:1#a"}],"next":"x"})"));
+    CHECK(t.Lines().size() == 1);
+    CHECK(t.Load(R"({"subs":[{"id":"s1","url":"http://u","count":"y","updated":"z"}]})"));
+    CHECK(t.Subs().size() == 1 && t.Subs()[0].count == 0);
+    CHECK(t.Load(R"({"lines":[7,null,"x",{"id":5,"link":"vless://u@a.com:1"}],"subs":"no","selected":5})"));
+    CHECK(t.Lines().empty() && t.Selected() == LineStore::kPublic);
+    CHECK(!t.Load(""));
+    t.Add({"vless://u@a.com:1#a"});
+    CHECK(t.Lines().size() == 1);
+}
+
 int main() {
     TestDisplay();
+    TestDamagedFiles();
     TestAddSelectRemove();
     TestSubscriptions();
     TestSaveLoad();

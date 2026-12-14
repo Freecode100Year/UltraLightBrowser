@@ -22,6 +22,12 @@ char* ulb_us_match_to_regex(const char* pattern, size_t len);    // "" if invali
 char* ulb_us_include_to_regex(const char* pattern, size_t len);  // "" if empty
 char* ulb_us_parse_meta(const char* source, size_t len);         // JSON object, NULL if no ==UserScript== block
 
+// "我的线路" store: display helpers, and one stateless operation on a saved store.
+char* ulb_ls_name_of(const char* link, size_t len);
+char* ulb_ls_protocol_of(const char* link, size_t len);
+char* ulb_ls_server_of(const char* link, size_t len);
+char* ulb_ls_op(const char* state, size_t state_len, const char* op, size_t op_len);  // JSON, NULL on error
+
 #ifdef __cplusplus
 }
 #endif

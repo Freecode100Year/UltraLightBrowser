@@ -188,7 +188,10 @@ pub unsafe extern "C" fn ulb_us_match_to_regex(pattern: *const c_char, len: usiz
 /// # Safety
 /// `pattern` must be null or valid for reads of `len` bytes.
 #[no_mangle]
-pub unsafe extern "C" fn ulb_us_include_to_regex(pattern: *const c_char, len: usize) -> *mut c_char {
+pub unsafe extern "C" fn ulb_us_include_to_regex(
+    pattern: *const c_char,
+    len: usize,
+) -> *mut c_char {
     let p = read_lossy(pattern, len).into_owned();
     catch_unwind(|| into_c_string(ulb_core::user_scripts::include_to_regex(&p)))
         .unwrap_or(std::ptr::null_mut())
@@ -224,6 +227,106 @@ pub unsafe extern "C" fn ulb_us_parse_meta(source: *const c_char, len: usize) ->
             })
             .to_string(),
         )
+    })
+    .unwrap_or(std::ptr::null_mut())
+}
+
+// ---- "我的线路" store --------------------------------------------------------
+
+/// Display helpers for a share link.
+///
+/// # Safety
+/// `link` must be null or valid for reads of `len` bytes.
+#[no_mangle]
+pub unsafe extern "C" fn ulb_ls_name_of(link: *const c_char, len: usize) -> *mut c_char {
+    let l = read_lossy(link, len).into_owned();
+    catch_unwind(|| into_c_string(ulb_core::line_store::LineStore::name_of(&l)))
+        .unwrap_or(std::ptr::null_mut())
+}
+
+/// # Safety
+/// `link` must be null or valid for reads of `len` bytes.
+#[no_mangle]
+pub unsafe extern "C" fn ulb_ls_protocol_of(link: *const c_char, len: usize) -> *mut c_char {
+    let l = read_lossy(link, len).into_owned();
+    catch_unwind(|| into_c_string(ulb_core::line_store::LineStore::protocol_of(&l)))
+        .unwrap_or(std::ptr::null_mut())
+}
+
+/// # Safety
+/// `link` must be null or valid for reads of `len` bytes.
+#[no_mangle]
+pub unsafe extern "C" fn ulb_ls_server_of(link: *const c_char, len: usize) -> *mut c_char {
+    let l = read_lossy(link, len).into_owned();
+    catch_unwind(|| into_c_string(ulb_core::line_store::LineStore::server_of(&l)))
+        .unwrap_or(std::ptr::null_mut())
+}
+
+fn str_of<'a>(v: &'a serde_json::Value, key: &str) -> &'a str {
+    v.get(key).and_then(|x| x.as_str()).unwrap_or("")
+}
+
+fn strings_of(v: &serde_json::Value, key: &str) -> Vec<String> {
+    v.get(key)
+        .and_then(|x| x.as_array())
+        .map(|a| {
+            a.iter()
+                .filter_map(|x| x.as_str().map(str::to_string))
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
+/// Applies one operation to a saved store and returns `{"state": <saved store>,
+/// "result": <value>}`, so the caller needs no handle and the store stays freely
+/// copyable. `state` is the text `save` produced ("" for an empty store); `op` is a
+/// JSON object with an `"op"` of `load`, `add`, `remove`, `rename`, `select`,
+/// `add_sub`, `remove_sub`, `replace_sub` or `selected_links` and its arguments.
+/// Returns null on a malformed request or an internal failure.
+///
+/// # Safety
+/// Both pointers must be null or valid for reads of their lengths.
+#[no_mangle]
+pub unsafe extern "C" fn ulb_ls_op(
+    state: *const c_char,
+    state_len: usize,
+    op: *const c_char,
+    op_len: usize,
+) -> *mut c_char {
+    let state = read_utf8(state, state_len).to_string();
+    let op = read_utf8(op, op_len).to_string();
+    catch_unwind(|| {
+        use ulb_core::line_store::LineStore;
+        let Ok(op) = serde_json::from_str::<serde_json::Value>(&op) else {
+            return std::ptr::null_mut();
+        };
+        let mut store = LineStore::new();
+        let name = str_of(&op, "op");
+        if name != "load" && !state.is_empty() {
+            store.load(&state);
+        }
+        let result = match name {
+            "load" => serde_json::json!(store.load(str_of(&op, "text"))),
+            "add" => {
+                let links = strings_of(&op, "links");
+                let refs: Vec<&str> = links.iter().map(String::as_str).collect();
+                serde_json::json!(store.add(&refs, str_of(&op, "sub")))
+            }
+            "remove" => serde_json::json!(store.remove(str_of(&op, "id"))),
+            "rename" => serde_json::json!(store.rename(str_of(&op, "id"), str_of(&op, "name"))),
+            "select" => serde_json::json!(store.select(str_of(&op, "id"))),
+            "add_sub" => serde_json::json!(store.add_sub(str_of(&op, "name"), str_of(&op, "url"))),
+            "remove_sub" => serde_json::json!(store.remove_sub(str_of(&op, "id"))),
+            "replace_sub" => {
+                let links = strings_of(&op, "links");
+                let refs: Vec<&str> = links.iter().map(String::as_str).collect();
+                let now = op.get("now").and_then(|n| n.as_i64()).unwrap_or(0);
+                serde_json::json!(store.replace_sub(str_of(&op, "id"), &refs, now))
+            }
+            "selected_links" => serde_json::json!(store.selected_links()),
+            _ => return std::ptr::null_mut(),
+        };
+        into_c_string(serde_json::json!({"state": store.save(), "result": result}).to_string())
     })
     .unwrap_or(std::ptr::null_mut())
 }
@@ -306,9 +409,10 @@ mod tests {
         let none = "alert(1)";
         assert!(unsafe { ulb_us_parse_meta(none.as_ptr().cast(), none.len()) }.is_null());
         let src = "// ==UserScript==\n// @name 你好\n// @match https://a.com/*\n// @match nonsense\n// @require x\n// ==/UserScript==\n";
-        let v: serde_json::Value =
-            serde_json::from_str(&take(unsafe { ulb_us_parse_meta(src.as_ptr().cast(), src.len()) }))
-                .unwrap();
+        let v: serde_json::Value = serde_json::from_str(&take(unsafe {
+            ulb_us_parse_meta(src.as_ptr().cast(), src.len())
+        }))
+        .unwrap();
         assert_eq!(v["name"], "你好");
         assert_eq!(v["matches"].as_array().unwrap().len(), 2);
         assert_eq!(v["error"], "无法识别的 @match：nonsense");
@@ -316,9 +420,45 @@ mod tests {
         // A script saved in a legacy encoding still has its header read.
         let mut gbk = b"// ==UserScript==\n// @name \xc4\xe3\n// @match https://a.com/*\n// ==/UserScript==\n".to_vec();
         gbk.push(b'\n');
-        let v: serde_json::Value =
-            serde_json::from_str(&take(unsafe { ulb_us_parse_meta(gbk.as_ptr().cast(), gbk.len()) }))
-                .unwrap();
+        let v: serde_json::Value = serde_json::from_str(&take(unsafe {
+            ulb_us_parse_meta(gbk.as_ptr().cast(), gbk.len())
+        }))
+        .unwrap();
         assert_eq!(v["error"], "");
+    }
+
+    #[test]
+    fn line_store_operations_chain_through_saved_state() {
+        let op = |state: &str, op: &str| -> serde_json::Value {
+            let out = take(unsafe {
+                ulb_ls_op(
+                    state.as_ptr().cast(),
+                    state.len(),
+                    op.as_ptr().cast(),
+                    op.len(),
+                )
+            });
+            serde_json::from_str(&out).unwrap()
+        };
+        let r = op(
+            "",
+            r#"{"op":"add","links":["vless://u@a.com:1#a","vless://u@a.com:1#a","junk"],"sub":""}"#,
+        );
+        assert_eq!(r["result"], 1);
+        let state = r["state"].as_str().unwrap().to_string();
+        let r = op(&state, r#"{"op":"select","id":"l1"}"#);
+        assert_eq!(r["result"], true);
+        let state = r["state"].as_str().unwrap().to_string();
+        let r = op(&state, r#"{"op":"selected_links"}"#);
+        assert_eq!(r["result"][0], "vless://u@a.com:1#a");
+        // A damaged saved store neither panics nor poisons the answer.
+        let r = op(
+            r#"{"lines":"no","next":"x"}"#,
+            r#"{"op":"add","links":["trojan://p@b:2"],"sub":""}"#,
+        );
+        assert_eq!(r["result"], 1);
+        assert!(
+            unsafe { ulb_ls_op(b"{}".as_ptr().cast(), 2, b"nope".as_ptr().cast(), 4) }.is_null()
+        );
     }
 }
