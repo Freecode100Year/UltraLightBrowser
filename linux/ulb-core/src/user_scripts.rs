@@ -201,13 +201,16 @@ pub fn include_to_regex(raw: &str) -> String {
     format!("^{}$", glob_body(p))
 }
 
-pub fn parse_meta(source: &str) -> Option<Result<UserScript, String>> {
+/// Reads the `==UserScript==` block. `None` when there is none. Otherwise the
+/// script as far as it could be read, plus the reason it cannot be used (if any);
+/// the last problem found wins, which is what the Windows build has always reported.
+pub fn parse_meta_lenient(source: &str) -> Option<(UserScript, Option<String>)> {
     let begin = source.find("==UserScript==")?;
+    let mut out = UserScript::default();
     let Some(rel_end) = source[begin..].find("==/UserScript==") else {
-        return Some(Err("==UserScript== 没有结束标记".to_string()));
+        return Some((out, Some("==UserScript== 没有结束标记".to_string())));
     };
     let block = &source[begin..begin + rel_end];
-    let mut out = UserScript::default();
     for raw_line in block.lines() {
         let line = raw_line.trim();
         let Some(rest) = line.strip_prefix("//") else {
@@ -246,15 +249,23 @@ pub fn parse_meta(source: &str) -> Option<Result<UserScript, String>> {
     ) {
         out.run_at = "document-idle".to_string();
     }
+    let mut error = None;
     if out.matches.is_empty() && out.includes.is_empty() {
-        return Some(Err("脚本没有 @match 或 @include，不知道要在哪些网站运行".to_string()));
+        error = Some("脚本没有 @match 或 @include，不知道要在哪些网站运行".to_string());
     }
     for m in &out.matches {
         if match_to_regex(m).is_empty() {
-            return Some(Err(format!("无法识别的 @match：{m}")));
+            error = Some(format!("无法识别的 @match：{m}"));
         }
     }
-    Some(Ok(out))
+    Some((out, error))
+}
+
+pub fn parse_meta(source: &str) -> Option<Result<UserScript, String>> {
+    parse_meta_lenient(source).map(|(script, error)| match error {
+        Some(e) => Err(e),
+        None => Ok(script),
+    })
 }
 
 fn ascii_safe_json(v: &Value) -> String {

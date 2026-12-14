@@ -9,7 +9,7 @@
 </p>
 
 <p align="center">
-  <a href="https://dl.freedom8964.com/"><img src="https://img.shields.io/badge/下载-v2.10.8-blue" alt="下载"></a>
+  <a href="https://dl.freedom8964.com/"><img src="https://img.shields.io/badge/下载-v2.10.9-blue" alt="下载"></a>
   <a href="https://github.com/Freecode100Year/UltraLightBrowser"><img src="https://img.shields.io/badge/源码-GitHub-181717?logo=github" alt="GitHub"></a>
   <a href="https://gitlab.com/sj9292008133/UltraLightBrowser"><img src="https://img.shields.io/badge/源码-GitLab-fc6d26?logo=gitlab" alt="GitLab"></a>
   <img src="https://img.shields.io/badge/Windows-10%20%7C%2011%20x64-0078d4?logo=windows" alt="Windows">
@@ -101,7 +101,7 @@ UltraLightBrowser 把这些问题放在一个浏览器里解决：**不用安装
 需要 Windows 10/11 x64 和 [WebView2 Runtime](https://developer.microsoft.com/microsoft-edge/webview2/)（Windows 11 已自带）。下载后建议校验：
 
 ```powershell
-Get-FileHash .\UltraLightBrowser-v2.10.8-Windows-x64.exe -Algorithm SHA256   # 与 SHA256SUMS.txt 对比
+Get-FileHash .\UltraLightBrowser-v2.10.9-Windows-x64.exe -Algorithm SHA256   # 与 SHA256SUMS.txt 对比
 ```
 
 Windows 版在 GitHub 的 Windows 虚拟机上用 Visual Studio 编译，C 运行库静态链接，不用另装 VC++ 运行库。
@@ -526,10 +526,15 @@ tools/pack_f8964.py          打包 freedom8964.com 离线快照（Windows 版�
 tests/                       单元测试、页面资源检查、Windows 界面冒烟测试、性能测试
 ```
 
-**迁移方向**：Windows 版的 C++ 逻辑层（线路、用户脚本、书签库、配置等）正逐步改为调用 `linux/ulb-core`，经 `rust/ulb-ffi` 暴露给 C++。每迁移一个模块，原有的 C++ 单元测试都保持不变，直接跑在 Rust 实现上；已完成：扩展包解析。
+**迁移方向**：Windows 版的 C++ 逻辑层（线路、用户脚本、书签库、配置等）正逐步改为调用 `linux/ulb-core`，经 `rust/ulb-ffi` 暴露给 C++。每迁移一个模块，原有的 C++ 单元测试都保持不变，直接跑在 Rust 实现上；已完成：扩展包解析、用户脚本的脚本头解析与网址规则（`@match` / `@include`）。
 
 ## 最近更新
 
+- **v2.10.9**：
+  - 修复「音量放大」150% / 200% / 300% 没有效果：默认的「原声输出」模式不经过音频增强，设置虽保存却不生效。现在在原声模式下选择大于 100% 会自动切换到「浏览器音频增强」并刷新页面，菜单上也有提示。
+  - 用户脚本的脚本头解析和网址规则（`@match` / `@include` 转正则）改由 Rust 核心实现，Windows 和 Linux 版共用同一份代码。这部分直接处理来自网页的不可信文本，换成 Rust 后不再有内存越界一类的风险。
+  - 验证：原有的 C++ 单元测试和注入测试原样通过；另用 9 万条随机输入（含乱码、`\r\n`、非法 `@match`、缺结束标记等）对比旧 C++ 实现与新实现，输出完全一致。非 UTF-8 编码（如 GBK）保存的脚本仍能读出脚本头。
+  - Linux 版同步使用统一后的脚本头解析：多个非法 `@match` 时报告最后一个，与 Windows 版一致。
 - **v2.10.8**：
   - Releases 现在一定有安卓安装包：仓库配置了正式签名密钥时发布按 CPU 分的正式签名 APK；没有配置时，发布一个调试签名的通用测试 APK（`…-Android-universal-test.apk`）。发布前会自动检查包名、最低系统版本、三种 CPU 的网络组件是否齐全，以及签名是否有效。
   - CI 每次运行都会额外产出一个可安装的安卓测试 APK（构建产物保留 14 天）。

@@ -169,7 +169,7 @@ HMENU MainWindow::BuildSoundMenu() {
     for (const auto& l : levels) {
         AppendMenuW(vol, MF_STRING | (std::abs(settings.audioVolumeBoost - l.v) < 0.1 ? MF_CHECKED : 0), l.id, l.t);
     }
-    AppendMenuW(dsp, MF_POPUP, reinterpret_cast<UINT_PTR>(vol), L"音量放大");
+    AppendMenuW(dsp, MF_POPUP, reinterpret_cast<UINT_PTR>(vol), settings.systemAudioPassthrough ? L"音量放大（选择后切换到增强模式）" : L"音量放大");
     AppendMenuW(m, MF_POPUP | (settings.systemAudioPassthrough ? MF_GRAYED : 0), reinterpret_cast<UINT_PTR>(dsp), L"增强选项");
     AppendMenuW(m, MF_SEPARATOR, 0, nullptr);
     AppendMenuW(m, MF_STRING, IDM_AUDIO_DIAGNOSTICS, L"播放诊断");
@@ -387,6 +387,18 @@ bool MainWindow::HandleMenuCommand(WORD id) {
         Config::Instance().Save();
         for (auto& t : m_tabs) if (t->view) t->view->UpdateAudioEnhancer(reload && t->id == m_activeId);
     };
+    // Volume above 100% needs the enhanced audio path (Web Audio); "原声输出" skips it
+    // entirely, so asking for a boost there would silently do nothing. Switch to the
+    // enhanced path and reload the page, as choosing "浏览器音频增强" does.
+    auto setVolumeBoost = [&](double boost) {
+        settings.audioVolumeBoost = boost;
+        if (boost > 1.0 && settings.systemAudioPassthrough) {
+            settings.systemAudioPassthrough = false;
+            audioChanged(true);
+        } else {
+            audioChanged(false);
+        }
+    };
     switch (id) {
     case IDM_SITE_AUTO_READER: UpdateSite([](SiteSettings& s) { s.autoReader = !s.autoReader; }); return true;
     case IDM_SITE_ADBLOCK:
@@ -509,10 +521,10 @@ bool MainWindow::HandleMenuCommand(WORD id) {
     case IDM_SURROUND_MODE_STANDARD: settings.enableSurroundSound = true; settings.surroundSoundMode = "standard"; audioChanged(false); return true;
     case IDM_SURROUND_MODE_CINEMA: settings.enableSurroundSound = true; settings.surroundSoundMode = "cinema"; audioChanged(false); return true;
     case IDM_SURROUND_VOCAL_BOOST: settings.enableVocalBoost = !settings.enableVocalBoost; audioChanged(false); return true;
-    case IDM_SURROUND_BOOST_100: settings.audioVolumeBoost = 1.0; audioChanged(false); return true;
-    case IDM_SURROUND_BOOST_150: settings.audioVolumeBoost = 1.5; audioChanged(false); return true;
-    case IDM_SURROUND_BOOST_200: settings.audioVolumeBoost = 2.0; audioChanged(false); return true;
-    case IDM_SURROUND_BOOST_300: settings.audioVolumeBoost = 3.0; audioChanged(false); return true;
+    case IDM_SURROUND_BOOST_100: setVolumeBoost(1.0); return true;
+    case IDM_SURROUND_BOOST_150: setVolumeBoost(1.5); return true;
+    case IDM_SURROUND_BOOST_200: setVolumeBoost(2.0); return true;
+    case IDM_SURROUND_BOOST_300: setVolumeBoost(3.0); return true;
     case IDM_SURROUND_MONO_DOWNMIX: settings.enableMonoDownmix = !settings.enableMonoDownmix; audioChanged(false); return true;
     case IDM_SURROUND_DEV_AUTO: settings.audioDeviceMode = "auto"; audioChanged(false); return true;
     case IDM_SURROUND_DEV_HEADPHONES: settings.audioDeviceMode = "headphones"; audioChanged(false); return true;

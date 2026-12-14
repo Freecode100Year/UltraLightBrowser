@@ -1,11 +1,14 @@
 #include "UserScripts.hpp"
 
+#include "UlbFfi.h"
+
 #include <nlohmann/json.hpp>
 
 #include <algorithm>
 #include <cctype>
 #include <fstream>
 #include <iterator>
+#include <memory>
 #include <sstream>
 #include <stdexcept>
 #include <string_view>
@@ -27,22 +30,24 @@ std::string Trim(std::string s) {
     return s.substr(i);
 }
 
-// Escapes everything that is special in an ECMAScript regex.
-std::string RegexEscape(const std::string& s) {
-    std::string out;
-    for (char c : s) {
-        if (std::string_view("\\^$.|?*+()[]{}/").find(c) != std::string_view::npos) out.push_back('\\');
-        out.push_back(c);
-    }
-    return out;
+// The Rust side hands out strings it allocated; give them back when done.
+struct RustFree {
+    void operator()(char* p) const { ulb_string_free(p); }
+};
+using RustString = std::unique_ptr<char, RustFree>;
+
+std::string TakeString(char* p) {
+    const RustString owned(p);
+    return owned ? std::string(owned.get()) : std::string();
 }
 
-// Glob: * is any text, everything else literal.
-std::string GlobBody(const std::string& glob) {
-    std::string out;
-    for (char c : glob) {
-        if (c == '*') out += ".*";
-        else out += RegexEscape(std::string(1, c));
+std::vector<std::string> StringList(const json& o, const char* key) {
+    std::vector<std::string> out;
+    const auto it = o.find(key);
+    if (it != o.end() && it->is_array()) {
+        for (const auto& v : *it) {
+            if (v.is_string()) out.push_back(v.get<std::string>());
+        }
     }
     return out;
 }
@@ -138,82 +143,36 @@ else run();
 
 } // namespace
 
+// URL rules and the ==UserScript== header are parsed by the shared Rust core
+// (rust/ulb-ffi -> linux/ulb-core), the same code the Linux build runs.
 std::string UserScriptStore::MatchToRegex(const std::string& raw) {
-    const std::string p = Trim(raw);
-    if (p == "<all_urls>") return "^(https?|file)://";
-    const size_t sep = p.find("://");
-    if (sep == std::string::npos) return {};
-    const std::string scheme = p.substr(0, sep);
-    std::string rest = p.substr(sep + 3);
-    std::string schemeRe;
-    if (scheme == "*") schemeRe = "https?";
-    else if (scheme == "http" || scheme == "https" || scheme == "file") schemeRe = scheme;
-    else return {};
-    const size_t slash = rest.find('/');
-    if (slash == std::string::npos) return {};
-    const std::string host = rest.substr(0, slash);
-    const std::string path = rest.substr(slash);
-    std::string hostRe;
-    if (host == "*") {
-        hostRe = "[^/]*";
-    } else if (host.rfind("*.", 0) == 0) {
-        const std::string base = host.substr(2);
-        if (base.empty() || base.find('*') != std::string::npos) return {};
-        hostRe = "([^/]*\\.)?" + RegexEscape(base);
-    } else {
-        if (host.find('*') != std::string::npos || (host.empty() && scheme != "file")) return {};
-        hostRe = RegexEscape(host);
-    }
-    // The port is not part of a match pattern: any port matches.
-    return "^" + schemeRe + "://" + hostRe + "(:\\d+)?" + GlobBody(path) + "$";
+    return TakeString(ulb_us_match_to_regex(raw.data(), raw.size()));
 }
 
 std::string UserScriptStore::IncludeToRegex(const std::string& raw) {
-    const std::string p = Trim(raw);
-    if (p.size() >= 2 && p.front() == '/' && p.back() == '/') return p.substr(1, p.size() - 2);
-    if (p.empty()) return {};
-    if (p == "*") return "^(https?|file)://";
-    return "^" + GlobBody(p) + "$";
+    return TakeString(ulb_us_include_to_regex(raw.data(), raw.size()));
 }
 
 bool UserScriptStore::ParseMeta(const std::string& source, UserScript& out, std::string& error) {
-    const size_t begin = source.find("==UserScript==");
-    if (begin == std::string::npos) return false;
-    const size_t end = source.find("==/UserScript==", begin);
-    if (end == std::string::npos) {
-        error = "==UserScript== 没有结束标记";
-        return true;
-    }
-    std::istringstream in(source.substr(begin, end - begin));
-    std::string line;
-    while (std::getline(in, line)) {
-        line = Trim(line);
-        if (line.rfind("//", 0) != 0) continue;
-        line = Trim(line.substr(2));
-        if (line.empty() || line[0] != '@') continue;
-        const size_t sp = line.find_first_of(" \t");
-        const std::string key = line.substr(0, sp);
-        const std::string value = sp == std::string::npos ? std::string() : Trim(line.substr(sp));
-        if (key == "@name") { if (out.name.empty()) out.name = value; }
-        else if (key.rfind("@name:", 0) == 0) { if (key == "@name:zh-CN" || key == "@name:zh") out.name = value; }
-        else if (key == "@namespace") out.ns = value;
-        else if (key == "@version") out.version = value;
-        else if (key == "@description") { if (out.description.empty()) out.description = value; }
-        else if (key == "@description:zh-CN") out.description = value;
-        else if (key == "@match") out.matches.push_back(value);
-        else if (key == "@include") out.includes.push_back(value);
-        else if (key == "@exclude" || key == "@exclude-match") out.excludes.push_back(key == "@exclude-match" ? "match:" + value : value);
-        else if (key == "@run-at") out.runAt = value;
-        else if (key == "@noframes") out.noframes = true;
-        else if (key == "@require" || key == "@resource") {
-            if (std::find(out.ignored.begin(), out.ignored.end(), key) == out.ignored.end()) out.ignored.push_back(key);
-        }
-    }
-    if (out.runAt != "document-start" && out.runAt != "document-end" && out.runAt != "document-idle" && out.runAt != "document-body") {
-        out.runAt = "document-idle";
-    }
-    if (out.matches.empty() && out.includes.empty()) error = "脚本没有 @match 或 @include，不知道要在哪些网站运行";
-    for (const auto& m : out.matches) if (MatchToRegex(m).empty()) error = "无法识别的 @match：" + m;
+    const RustString raw(ulb_us_parse_meta(source.data(), source.size()));
+    if (!raw) return false;
+    const json root = json::parse(raw.get(), nullptr, false);
+    if (!root.is_object()) return false;
+    const auto str = [&](const char* key) {
+        const auto it = root.find(key);
+        return it != root.end() && it->is_string() ? it->get<std::string>() : std::string();
+    };
+    out.name = str("name");
+    out.ns = str("ns");
+    out.version = str("version");
+    out.description = str("description");
+    out.matches = StringList(root, "matches");
+    out.includes = StringList(root, "includes");
+    out.excludes = StringList(root, "excludes");
+    out.runAt = str("runAt");
+    out.noframes = root.value("noframes", false);
+    out.ignored = StringList(root, "ignored");
+    error = str("error");
     return true;
 }
 
