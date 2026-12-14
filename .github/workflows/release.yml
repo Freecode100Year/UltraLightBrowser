@@ -204,14 +204,7 @@ jobs:
           android/build-apk.sh debug
           tag="$TAG"; case "$tag" in main|"") tag=latest;; esac
           f=$(ls android/app/build/outputs/apk/debug/*universal*.apk | head -1)
-          # Sanity checks: the package id, version and the network helper for every ABI.
-          bt=$(ls -d "$ANDROID_HOME"/build-tools/* | sort -V | tail -1)
-          "$bt/aapt2" dump badging "$f" | grep -E "^package:|minSdkVersion"
-          "$bt/aapt2" dump badging "$f" | grep -q "name='net.freedom8964.ulb'"
-          for abi in arm64-v8a armeabi-v7a x86_64; do
-            unzip -l "$f" | grep -q "lib/$abi/libulbwarp.so" || { echo "missing helper for $abi"; exit 1; }
-          done
-          "$bt/apksigner" verify --print-certs "$f" | head -3
+          android/check-apk.sh "$f"
           mkdir -p out
           cp "$f" "out/UltraLightBrowser-$tag-Android-universal-test.apk"
           ls -l out
