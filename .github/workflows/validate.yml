@@ -95,7 +95,9 @@ jobs:
           gradle --version
           android/build-apk.sh release
       - name: Build an installable test APK (debug-signed, universal)
-        run: android/build-apk.sh debug
+        run: |
+          android/build-apk.sh debug
+          android/check-apk.sh "$(ls android/app/build/outputs/apk/debug/*universal*.apk | head -1)"
       - name: Upload the test APK
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
