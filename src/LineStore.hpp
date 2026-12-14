@@ -3,6 +3,8 @@
 // The lines of "我的线路": share links the user imported or got from a
 // subscription, and which one is in use. Plain data with no Windows calls, so it
 // can be unit-tested; WarpManager keeps it DPAPI-encrypted in warp\lines.dat.
+// The rules live in the shared Rust core (rust/ulb-ffi -> linux/ulb-core); this
+// class keeps the saved text and a readable copy of it.
 
 #include <cstdint>
 #include <string>
@@ -62,11 +64,14 @@ public:
     static std::string ServerOf(const std::string& link);
 
 private:
-    std::string NextId(char prefix);
+    // Runs one operation in Rust, adopts the store it returns, and gives back the result.
+    std::string ApplyRaw(const std::string& opJson);  // result as JSON text, "null" on failure
+    void Adopt(const std::string& state);
+
+    std::string m_state;  // what Save() returns; "" for an empty store
     std::vector<LineEntry> m_lines;
     std::vector<SubEntry> m_subs;
     std::string m_selected = kPublic;
-    std::uint64_t m_nextId = 1;
 };
 
 } // namespace UltraLight

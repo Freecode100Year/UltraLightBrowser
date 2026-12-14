@@ -9,7 +9,7 @@
 </p>
 
 <p align="center">
-  <a href="https://dl.freedom8964.com/"><img src="https://img.shields.io/badge/下载-v2.10.9-blue" alt="下载"></a>
+  <a href="https://dl.freedom8964.com/"><img src="https://img.shields.io/badge/下载-v2.10.10-blue" alt="下载"></a>
   <a href="https://github.com/Freecode100Year/UltraLightBrowser"><img src="https://img.shields.io/badge/源码-GitHub-181717?logo=github" alt="GitHub"></a>
   <a href="https://gitlab.com/sj9292008133/UltraLightBrowser"><img src="https://img.shields.io/badge/源码-GitLab-fc6d26?logo=gitlab" alt="GitLab"></a>
   <img src="https://img.shields.io/badge/Windows-10%20%7C%2011%20x64-0078d4?logo=windows" alt="Windows">
@@ -101,7 +101,7 @@ UltraLightBrowser 把这些问题放在一个浏览器里解决：**不用安装
 需要 Windows 10/11 x64 和 [WebView2 Runtime](https://developer.microsoft.com/microsoft-edge/webview2/)（Windows 11 已自带）。下载后建议校验：
 
 ```powershell
-Get-FileHash .\UltraLightBrowser-v2.10.9-Windows-x64.exe -Algorithm SHA256   # 与 SHA256SUMS.txt 对比
+Get-FileHash .\UltraLightBrowser-v2.10.10-Windows-x64.exe -Algorithm SHA256   # 与 SHA256SUMS.txt 对比
 ```
 
 Windows 版在 GitHub 的 Windows 虚拟机上用 Visual Studio 编译，C 运行库静态链接，不用另装 VC++ 运行库。
@@ -526,10 +526,14 @@ tools/pack_f8964.py          打包 freedom8964.com 离线快照（Windows 版�
 tests/                       单元测试、页面资源检查、Windows 界面冒烟测试、性能测试
 ```
 
-**迁移方向**：Windows 版的 C++ 逻辑层（线路、用户脚本、书签库、配置等）正逐步改为调用 `linux/ulb-core`，经 `rust/ulb-ffi` 暴露给 C++。每迁移一个模块，原有的 C++ 单元测试都保持不变，直接跑在 Rust 实现上；已完成：扩展包解析、用户脚本的脚本头解析与网址规则（`@match` / `@include`）。
+**迁移方向**：Windows 版的 C++ 逻辑层（线路、用户脚本、书签库、配置等）正逐步改为调用 `linux/ulb-core`，经 `rust/ulb-ffi` 暴露给 C++。每迁移一个模块，原有的 C++ 单元测试都保持不变，直接跑在 Rust 实现上；已完成：扩展包解析、用户脚本的脚本头解析与网址规则（`@match` / `@include`）、「我的线路」存储（`LineStore`）。
 
 ## 最近更新
 
+- **v2.10.10**：
+  - 「我的线路」存储（线路列表、订阅、当前选择，以及 VMess / VLESS / Trojan / SS 链接的名称与服务器解析）改由 Rust 核心实现，Windows 和 Linux 版共用同一份代码。`lines.dat` 的内容格式不变，已保存的线路原样读取。
+  - 修复一个会让浏览器闪退的隐患：`lines.dat` 被损坏或手工改过（例如 `next`、`count` 写成了字符串）时，旧代码会抛出未捕获的异常直接退出；现在会忽略坏字段继续运行。
+  - 验证：原有测试原样通过；用 3.4 万次随机操作（增删改选、订阅、批量替换）和 5000 多个格式合法的存储文件对比旧实现，输出完全一致；新增损坏文件的回归测试，该测试在旧代码上会崩溃、在新代码上通过。
 - **v2.10.9**：
   - 修复「音量放大」150% / 200% / 300% 没有效果：默认的「原声输出」模式不经过音频增强，设置虽保存却不生效。现在在原声模式下选择大于 100% 会自动切换到「浏览器音频增强」并刷新页面，菜单上也有提示。
   - 用户脚本的脚本头解析和网址规则（`@match` / `@include` 转正则）改由 Rust 核心实现，Windows 和 Linux 版共用同一份代码。这部分直接处理来自网页的不可信文本，换成 Rust 后不再有内存越界一类的风险。
