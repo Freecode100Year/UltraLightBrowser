@@ -9,7 +9,7 @@
 </p>
 
 <p align="center">
-  <a href="https://dl.freedom8964.com/"><img src="https://img.shields.io/badge/下载-v2.10.7-blue" alt="下载"></a>
+  <a href="https://dl.freedom8964.com/"><img src="https://img.shields.io/badge/下载-v2.10.8-blue" alt="下载"></a>
   <a href="https://github.com/Freecode100Year/UltraLightBrowser"><img src="https://img.shields.io/badge/源码-GitHub-181717?logo=github" alt="GitHub"></a>
   <a href="https://gitlab.com/sj9292008133/UltraLightBrowser"><img src="https://img.shields.io/badge/源码-GitLab-fc6d26?logo=gitlab" alt="GitLab"></a>
   <img src="https://img.shields.io/badge/Windows-10%20%7C%2011%20x64-0078d4?logo=windows" alt="Windows">
@@ -91,6 +91,7 @@ UltraLightBrowser 把这些问题放在一个浏览器里解决：**不用安装
 | | `UltraLightBrowser-vX.Y.Z-Android-armeabi-v7a.apk` | 老旧的 32 位手机 |
 | | `UltraLightBrowser-vX.Y.Z-Android-x86_64.apk` | 电脑上的安卓模拟器，不是手机用的 |
 | | `UltraLightBrowser-vX.Y.Z-Android-universal.apk` | 通用版，所有设备都能装，体积较大 |
+| | `UltraLightBrowser-vX.Y.Z-Android-universal-test.apk` | 测试版：仓库还没配置正式签名密钥时，Releases 里只有这一个，用调试密钥签名，**不能覆盖安装以后的正式签名版，换成正式版要先卸载**；通用版，所有设备都能装 |
 | 全部 | `SHA256SUMS.txt` | 所有文件的校验值（另有 GitHub 构建来源证明） |
 
 所有文件由同一个 GitHub Actions 流程从本仓库源码编译，打标签 `vX.Y.Z` 后一起发布。
@@ -100,7 +101,7 @@ UltraLightBrowser 把这些问题放在一个浏览器里解决：**不用安装
 需要 Windows 10/11 x64 和 [WebView2 Runtime](https://developer.microsoft.com/microsoft-edge/webview2/)（Windows 11 已自带）。下载后建议校验：
 
 ```powershell
-Get-FileHash .\UltraLightBrowser-v2.10.7-Windows-x64.exe -Algorithm SHA256   # 与 SHA256SUMS.txt 对比
+Get-FileHash .\UltraLightBrowser-v2.10.8-Windows-x64.exe -Algorithm SHA256   # 与 SHA256SUMS.txt 对比
 ```
 
 Windows 版在 GitHub 的 Windows 虚拟机上用 Visual Studio 编译，C 运行库静态链接，不用另装 VC++ 运行库。
@@ -529,6 +530,9 @@ tests/                       单元测试、页面资源检查、Windows 界面�
 
 ## 最近更新
 
+- **v2.10.8**：
+  - Releases 现在一定有安卓安装包：仓库配置了正式签名密钥时发布按 CPU 分的正式签名 APK；没有配置时，发布一个调试签名的通用测试 APK（`…-Android-universal-test.apk`）。发布前会自动检查包名、最低系统版本、三种 CPU 的网络组件是否齐全，以及签名是否有效。
+  - CI 每次运行都会额外产出一个可安装的安卓测试 APK（构建产物保留 14 天）。
 - **v2.10.7**：
   - 修复 Windows 版书签库（`Library`）的多线程数据竞争：书签、历史、阅读列表、标签组现在由读写锁保护，磁盘读写放在锁外，避免界面线程与后台线程同时访问时的崩溃或数据错乱。在压力测试中，修复前 ThreadSanitizer 报告 10 处数据竞争，修复后为 0。
   - Dependabot 不再提议 `bindgen` 0.73 及以上的升级（会与 `syn` 3 冲突，导致 Linux 外壳无法编译）；`serde` 升到 1.0.230。

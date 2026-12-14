@@ -181,7 +181,7 @@ jobs:
             } > android/keystore.properties
             echo "signed=true" >> "$GITHUB_OUTPUT"
           else
-            echo "::warning::Android signing secrets are not set; the APKs will NOT be published (unsigned APKs cannot be installed)."
+            echo "::warning::Android signing secrets are not set; publishing one debug-signed universal test APK instead of the signed set."
             echo "signed=false" >> "$GITHUB_OUTPUT"
           fi
       - name: Build Android APKs
@@ -198,8 +198,25 @@ jobs:
             cp "$f" "out/UltraLightBrowser-$tag-Android-$abi.apk"
           done
           ls -l out
+      - name: Build a debug-signed test APK (no signing secrets)
+        if: steps.signing.outputs.signed != 'true'
+        run: |
+          android/build-apk.sh debug
+          tag="$TAG"; case "$tag" in main|"") tag=latest;; esac
+          f=$(ls android/app/build/outputs/apk/debug/*universal*.apk | head -1)
+          # Sanity checks: the package id, version and the network helper for every ABI.
+          bt=$(ls -d "$ANDROID_HOME"/build-tools/* | sort -V | tail -1)
+          "$bt/aapt2" dump badging "$f" | grep -E "^package:|minSdkVersion"
+          "$bt/aapt2" dump badging "$f" | grep -q "name='net.freedom8964.ulb'"
+          for abi in arm64-v8a armeabi-v7a x86_64; do
+            unzip -l "$f" | grep -q "lib/$abi/libulbwarp.so" || { echo "missing helper for $abi"; exit 1; }
+          done
+          "$bt/apksigner" verify --print-certs "$f" | head -3
+          mkdir -p out
+          cp "$f" "out/UltraLightBrowser-$tag-Android-universal-test.apk"
+          ls -l out
       - name: Upload Android APKs
-        if: steps.signing.outputs.signed == 'true'
+        if: steps.signing.outputs.signed == 'true' || hashFiles('out/*') != ''
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: release-android
