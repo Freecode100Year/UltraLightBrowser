@@ -73,15 +73,15 @@ void Config::Load() {
                     v.find_first_not_of("0123456789.") == std::string::npos;
                 if (valid) m_settings.macPlatformVersion = MigrateMacPlatformVersion(v);
             }
-            if (s.contains("hardwareAcceleration")) m_settings.hardwareAcceleration = s["hardwareAcceleration"];
+            if (s.contains("hardwareAcceleration") && s["hardwareAcceleration"].is_boolean()) m_settings.hardwareAcceleration = s["hardwareAcceleration"].get<bool>();
             if (s.contains("videoEnhancement") && s["videoEnhancement"].is_boolean()) {
                 m_settings.videoEnhancement = s["videoEnhancement"].get<bool>();
             }
-            if (s.contains("enableAdBlock")) m_settings.enableAdBlock = s["enableAdBlock"];
+            if (s.contains("enableAdBlock") && s["enableAdBlock"].is_boolean()) m_settings.enableAdBlock = s["enableAdBlock"].get<bool>();
             if (s.contains("systemAudioPassthrough") && s["systemAudioPassthrough"].is_boolean()) {
                 m_settings.systemAudioPassthrough = s["systemAudioPassthrough"].get<bool>();
             }
-            if (s.contains("enableSurroundSound")) m_settings.enableSurroundSound = s["enableSurroundSound"];
+            if (s.contains("enableSurroundSound") && s["enableSurroundSound"].is_boolean()) m_settings.enableSurroundSound = s["enableSurroundSound"].get<bool>();
             if (s.contains("surroundSoundMode") && s["surroundSoundMode"].is_string()) {
                 m_settings.surroundSoundMode = s["surroundSoundMode"].get<std::string>();
             }
@@ -90,11 +90,11 @@ void Config::Load() {
             }
             if (s.contains("enableDeEsser") && s["enableDeEsser"].is_boolean()) m_settings.enableDeEsser = s["enableDeEsser"].get<bool>();
             if (s.contains("enableNightMode") && s["enableNightMode"].is_boolean()) m_settings.enableNightMode = s["enableNightMode"].get<bool>();
-            if (s.contains("enableVocalBoost")) m_settings.enableVocalBoost = s["enableVocalBoost"];
+            if (s.contains("enableVocalBoost") && s["enableVocalBoost"].is_boolean()) m_settings.enableVocalBoost = s["enableVocalBoost"].get<bool>();
             if (s.contains("audioVolumeBoost") && s["audioVolumeBoost"].is_number()) {
                 m_settings.audioVolumeBoost = s["audioVolumeBoost"].get<double>();
             }
-            if (s.contains("enableMonoDownmix")) m_settings.enableMonoDownmix = s["enableMonoDownmix"];
+            if (s.contains("enableMonoDownmix") && s["enableMonoDownmix"].is_boolean()) m_settings.enableMonoDownmix = s["enableMonoDownmix"].get<bool>();
 
             auto readChoice = [&s](const char* key, std::string& target, std::initializer_list<const char*> allowed) {
                 if (!s.contains(key) || !s[key].is_string()) return;
@@ -140,10 +140,10 @@ void Config::Load() {
         if (root.contains("blockRules") && root["blockRules"].is_object()) {
             m_hostBlockRules.clear();
             for (auto& [host, selectors] : root["blockRules"].items()) {
-                if (selectors.is_array()) {
-                    for (const auto& sel : selectors) {
-                        m_hostBlockRules[host].push_back(sel.get<std::string>());
-                    }
+                if (!selectors.is_array()) continue;
+                for (const auto& sel : selectors) {
+                    // One damaged entry must not cost the user the rest of their rules.
+                    if (sel.is_string()) m_hostBlockRules[host].push_back(sel.get<std::string>());
                 }
             }
         }

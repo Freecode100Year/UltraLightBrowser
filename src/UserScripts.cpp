@@ -267,7 +267,9 @@ void UserScriptStore::Load() {
     if (!root.is_object() || !root.contains("scripts") || !root["scripts"].is_array()) return;
     for (const auto& j : root["scripts"]) {
         if (!j.is_object()) continue;
-        const std::string id = j.value("id", "");
+        // index.json can be damaged or edited by hand: wrongly typed fields are ignored.
+        const auto idIt = j.find("id");
+        const std::string id = idIt != j.end() && idIt->is_string() ? idIt->get<std::string>() : std::string();
         if (!ValidId(id)) continue;
         std::ifstream code(m_dir / (id + ".user.js"), std::ios::binary);
         if (!code.is_open()) continue;
@@ -276,11 +278,12 @@ void UserScriptStore::Load() {
         std::string error;
         if (!ParseMeta(source, s, error)) {
             // Plain JavaScript: its sites were saved with it.
-            s.matches = j.value("matches", std::vector<std::string>{});
+            s.matches = StringList(j, "matches");
         }
         if (j.contains("name") && j["name"].is_string()) s.name = j["name"].get<std::string>();
         s.id = id;
-        s.enabled = j.value("enabled", true);
+        const auto enabled = j.find("enabled");
+        s.enabled = enabled == j.end() || !enabled->is_boolean() || enabled->get<bool>();
         s.code = std::move(source);
         m_scripts.push_back(std::move(s));
         if (m_scripts.size() >= kMaxScripts) break;

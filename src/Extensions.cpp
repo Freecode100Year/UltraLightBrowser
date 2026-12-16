@@ -105,10 +105,17 @@ void Extensions::LoadIndex() {
     for (const auto& j : root["extensions"]) {
         if (!j.is_object()) continue;
         Entry e;
-        e.dir = j.value("dir", "");
+        // index.json can be damaged or edited by hand: a wrongly typed field must not
+        // throw out of here (this runs while the first window opens).
+        const auto text = [&j](const char* key) {
+            const auto it = j.find(key);
+            return it != j.end() && it->is_string() ? it->get<std::string>() : std::string();
+        };
+        e.dir = text("dir");
         if (e.dir.empty() || e.dir.find_first_of("/\\:.") != std::string::npos) continue;
-        e.enabled = j.value("enabled", true);
-        e.source = j.value("source", "");
+        const auto enabled = j.find("enabled");
+        e.enabled = enabled == j.end() || !enabled->is_boolean() || enabled->get<bool>();
+        e.source = text("source");
         const ExtensionManifest m = ReadExtensionManifest(Folder() / e.dir);
         if (!m.error.empty()) continue;  // folder gone or broken
         e.name = m.name;

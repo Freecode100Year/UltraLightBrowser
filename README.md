@@ -9,7 +9,7 @@
 </p>
 
 <p align="center">
-  <a href="https://dl.freedom8964.com/"><img src="https://img.shields.io/badge/下载-v2.10.11-blue" alt="下载"></a>
+  <a href="https://dl.freedom8964.com/"><img src="https://img.shields.io/badge/下载-v2.10.12-blue" alt="下载"></a>
   <a href="https://github.com/Freecode100Year/UltraLightBrowser"><img src="https://img.shields.io/badge/源码-GitHub-181717?logo=github" alt="GitHub"></a>
   <a href="https://gitlab.com/sj9292008133/UltraLightBrowser"><img src="https://img.shields.io/badge/源码-GitLab-fc6d26?logo=gitlab" alt="GitLab"></a>
   <img src="https://img.shields.io/badge/Windows-10%20%7C%2011%20x64-0078d4?logo=windows" alt="Windows">
@@ -101,7 +101,7 @@ UltraLightBrowser 把这些问题放在一个浏览器里解决：**不用安装
 需要 Windows 10/11 x64 和 [WebView2 Runtime](https://developer.microsoft.com/microsoft-edge/webview2/)（Windows 11 已自带）。下载后建议校验：
 
 ```powershell
-Get-FileHash .\UltraLightBrowser-v2.10.11-Windows-x64.exe -Algorithm SHA256   # 与 SHA256SUMS.txt 对比
+Get-FileHash .\UltraLightBrowser-v2.10.12-Windows-x64.exe -Algorithm SHA256   # 与 SHA256SUMS.txt 对比
 ```
 
 Windows 版在 GitHub 的 Windows 虚拟机上用 Visual Studio 编译，C 运行库静态链接，不用另装 VC++ 运行库。
@@ -530,6 +530,10 @@ tests/                       单元测试、页面资源检查、Windows 界面�
 
 ## 最近更新
 
+- **v2.10.12**（稳定性）：
+  - 修复设置文件 `config.json` 里某个字段类型写错时，后面所有设置和你自己建的元素屏蔽规则都被跳过、随后被默认值覆盖的问题。现在类型不对的字段单独忽略，其余设置和规则照常读取；规则列表里个别损坏的条目只跳过该条。
+  - 同类问题也修在扩展列表（`extensions/index.json`）和用户脚本列表（`index.json`）：字段类型不对时不再抛出异常（扩展列表是在打开第一个窗口时读取的），好的条目照常加载。
+  - 新增三项回归测试（设置文件、用户脚本列表在 CI 里运行；扩展列表依赖 WebView2，只能靠编译检查）。设置文件和用户脚本的测试我都确认过：在修复前的代码上会失败，修复后通过。
 - **v2.10.11**：
   - 导入书签 HTML 文件（浏览器导出的 bookmarks.html）的解析改由 Rust 核心实现，Windows 和 Linux 版共用同一份代码。这个文件来自外部，可能被改过或损坏，换成 Rust 实现后不再有内存越界一类的风险。
   - 畸形的字符引用（例如 `&#xD800;`、`&#1114112;`、`&#12abc;`）现在原样保留，不再被转成乱码字节、控制字符或被悄悄丢掉。
