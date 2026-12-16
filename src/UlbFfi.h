@@ -28,6 +28,9 @@ char* ulb_ls_protocol_of(const char* link, size_t len);
 char* ulb_ls_server_of(const char* link, size_t len);
 char* ulb_ls_op(const char* state, size_t state_len, const char* op, size_t op_len);  // JSON, NULL on error
 
+// Bookmarks: the links of a Netscape bookmark file, as a JSON array of {folder,title,url}.
+char* ulb_lib_parse_netscape(const char* html, size_t len);
+
 #ifdef __cplusplus
 }
 #endif

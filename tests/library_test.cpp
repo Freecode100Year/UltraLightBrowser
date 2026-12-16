@@ -37,11 +37,27 @@ static void TestBookmarkImport(const std::filesystem::path& dir) {
     assert(failures == 0);
 }
 
+// Character references that name no character stay as written; they must never turn
+// into bytes that are not valid UTF-8 or silently vanish.
+static void TestMalformedEntities(const std::filesystem::path& dir) {
+    const char* titles[] = {"&#xD800;", "&#1114112;", "&#0;", "&#12abc;", "&#-5;", "&#;"};
+    for (const char* t : titles) {
+        Library lib(dir / "entities");
+        const std::string html = std::string("<A HREF=\"https://e.example/\">a") + t + "b</A>";
+        assert(lib.ImportNetscapeHtml(html, 1) == 1);
+        assert(lib.Bookmarks().back().title == std::string("a") + t + "b");
+    }
+    Library lib(dir / "entities");
+    assert(lib.ImportNetscapeHtml("<A HREF=\"https://e.example/2\">&#x4e2d;&#65;&amp;</A>", 1) == 1);
+    assert(lib.Bookmarks().back().title == "中A&");
+}
+
 int main() {
     const auto dir = std::filesystem::temp_directory_path() / "ulb-library-test";
     std::filesystem::remove_all(dir);
     std::filesystem::create_directories(dir);
     TestBookmarkImport(dir);
+    TestMalformedEntities(dir);
     std::ofstream(dir / "history.json") << R"([{"url":"https://old.example/","title":"x","last":1,"visits":1}])";
     std::ofstream(dir / "session.json") << "[]";
     {

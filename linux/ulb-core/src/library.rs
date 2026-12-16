@@ -146,7 +146,7 @@ fn html_unescape(s: &str) -> String {
                 } else {
                     ent[1..].parse::<u32>().ok()
                 };
-                if let Some(ch) = code.and_then(char::from_u32) {
+                if let Some(ch) = code.filter(|&c| c != 0).and_then(char::from_u32) {
                     out.push(ch);
                 } else {
                     out.push_str(&s[i..i + rel_semi + 1]);
@@ -236,6 +236,110 @@ fn attr_value<'a>(tag: &'a str, name: &str) -> &'a str {
         pos = end + usize::from(quoted);
     }
     ""
+}
+
+/// One link found in a Netscape bookmark file.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ParsedBookmark {
+    pub folder: String,
+    pub title: String,
+    pub url: String,
+}
+
+/// The whitespace the Windows build has always trimmed (not all Unicode whitespace:
+/// a full-width space in a title is part of the title).
+fn trim_ascii4(s: &str) -> &str {
+    s.trim_matches([' ', '\t', '\r', '\n'])
+}
+
+/// Reads the links of a Netscape bookmark file (what browsers export as
+/// "bookmarks.html"). Walks `<H3>` folder headings and `<A HREF>` links; nested
+/// folders are flattened to the innermost heading, top-level links go to the
+/// default folder, and only http(s) links are kept.
+pub fn parse_netscape_html(html: &str) -> Vec<ParsedBookmark> {
+    let mut out = Vec::new();
+    let mut folder_stack: Vec<String> = Vec::new();
+    let mut pending_folder = String::new();
+    let mut pos = 0;
+    let bytes = html.as_bytes();
+    while pos < bytes.len() {
+        let Some(rel_lt) = html[pos..].find('<') else {
+            break;
+        };
+        let lt = pos + rel_lt;
+        if html[lt..].starts_with("<!--") {
+            let Some(rel_end) = html[lt + 4..].find("-->") else {
+                break;
+            };
+            pos = lt + 4 + rel_end + 3;
+            continue;
+        }
+        let mut gt = lt + 1;
+        let mut quote = 0u8;
+        while gt < bytes.len() {
+            let c = bytes[gt];
+            if quote != 0 {
+                if c == quote {
+                    quote = 0;
+                }
+            } else if c == b'"' || c == b'\'' {
+                quote = c;
+            } else if c == b'>' {
+                break;
+            }
+            gt += 1;
+        }
+        if gt == bytes.len() {
+            break;
+        }
+        let tag = &html[lt + 1..gt];
+        let name = tag
+            .split([' ', '\t', '\r', '\n'])
+            .next()
+            .unwrap_or("")
+            .to_ascii_lowercase();
+        pos = gt + 1;
+        if name == "h3" {
+            let Some(close) = find_ci(html, "</h3>", pos) else {
+                break;
+            };
+            pending_folder = clip_utf8(trim_ascii4(&html_unescape(&html[pos..close])), 128).to_string();
+            if attr_value(tag, "personal_toolbar_folder").eq_ignore_ascii_case("true") {
+                pending_folder = FAVORITES_FOLDER.to_string();
+            }
+            pos = close + 5;
+        } else if name == "dl" {
+            folder_stack.push(std::mem::take(&mut pending_folder));
+        } else if name == "/dl" {
+            folder_stack.pop();
+        } else if name == "a" {
+            let Some(close) = find_ci(html, "</a>", pos) else {
+                break;
+            };
+            let url = html_unescape(attr_value(tag, "href"));
+            let title = trim_ascii4(&html_unescape(&html[pos..close])).to_string();
+            pos = close + 4;
+            if !Library::is_web_url(&url) || url.len() > MAX_URL {
+                continue;
+            }
+            let mut folder = folder_stack
+                .iter()
+                .rev()
+                .find(|s| !s.is_empty())
+                .cloned()
+                .unwrap_or_else(|| BOOKMARKS_FOLDER.to_string());
+            let lower = folder.to_ascii_lowercase();
+            if matches!(
+                lower.as_str(),
+                "favorites bar" | "bookmarks bar" | "favorites"
+            ) || matches!(folder.as_str(), "收藏夹栏" | "书签栏" | "个人收藏")
+            {
+                folder = FAVORITES_FOLDER.to_string();
+            }
+            out.push(ParsedBookmark { folder, title, url });
+        }
+    }
+    out
 }
 
 /// Manages persistent bookmarks/reading list/tab groups and in-memory-only
@@ -552,98 +656,19 @@ impl Library {
     }
 
     pub fn import_netscape_html(&mut self, html: &str, now: i64) -> usize {
-        let mut folder_stack: Vec<String> = Vec::new();
-        let mut pending_folder = String::new();
         let mut existing: HashSet<String> = self
             .bookmarks
             .iter()
             .map(|b| format!("{}\n{}", b.folder, b.url))
             .collect();
         let mut imported = 0;
-        let mut pos = 0;
-        let bytes = html.as_bytes();
-        while pos < bytes.len() {
-            let Some(rel_lt) = html[pos..].find('<') else {
-                break;
-            };
-            let lt = pos + rel_lt;
-            if html[lt..].starts_with("<!--") {
-                let Some(rel_end) = html[lt + 4..].find("-->") else {
-                    break;
-                };
-                pos = lt + 4 + rel_end + 3;
+        for p in parse_netscape_html(html) {
+            self.add_folder(&p.folder);
+            if !existing.insert(format!("{}\n{}", p.folder, p.url)) {
                 continue;
             }
-            let mut gt = lt + 1;
-            let mut quote = 0u8;
-            while gt < bytes.len() {
-                let c = bytes[gt];
-                if quote != 0 {
-                    if c == quote {
-                        quote = 0;
-                    }
-                } else if c == b'"' || c == b'\'' {
-                    quote = c;
-                } else if c == b'>' {
-                    break;
-                }
-                gt += 1;
-            }
-            if gt == bytes.len() {
-                break;
-            }
-            let tag = &html[lt + 1..gt];
-            let name = tag
-                .split([' ', '\t', '\r', '\n'])
-                .next()
-                .unwrap_or("")
-                .to_ascii_lowercase();
-            pos = gt + 1;
-            if name == "h3" {
-                let Some(close) = find_ci(html, "</h3>", pos) else {
-                    break;
-                };
-                pending_folder =
-                    clip_utf8(html_unescape(&html[pos..close]).trim(), 128).to_string();
-                if attr_value(tag, "personal_toolbar_folder").eq_ignore_ascii_case("true") {
-                    pending_folder = FAVORITES_FOLDER.to_string();
-                }
-                pos = close + 5;
-            } else if name == "dl" {
-                folder_stack.push(std::mem::take(&mut pending_folder));
-            } else if name == "/dl" {
-                folder_stack.pop();
-            } else if name == "a" {
-                let Some(close) = find_ci(html, "</a>", pos) else {
-                    break;
-                };
-                let url = html_unescape(attr_value(tag, "href"));
-                let title = html_unescape(&html[pos..close]).trim().to_string();
-                pos = close + 4;
-                if !Self::is_web_url(&url) || url.len() > MAX_URL {
-                    continue;
-                }
-                let mut folder = folder_stack
-                    .iter()
-                    .rev()
-                    .find(|s| !s.is_empty())
-                    .cloned()
-                    .unwrap_or_else(|| BOOKMARKS_FOLDER.to_string());
-                let lower = folder.to_ascii_lowercase();
-                if matches!(
-                    lower.as_str(),
-                    "favorites bar" | "bookmarks bar" | "favorites"
-                ) || matches!(folder.as_str(), "收藏夹栏" | "书签栏" | "个人收藏")
-                {
-                    folder = FAVORITES_FOLDER.to_string();
-                }
-                self.add_folder(&folder);
-                if !existing.insert(format!("{folder}\n{url}")) {
-                    continue;
-                }
-                if !self.add_bookmark(&title, &url, &folder, now).is_empty() {
-                    imported += 1;
-                }
+            if !self.add_bookmark(&p.title, &p.url, &p.folder, now).is_empty() {
+                imported += 1;
             }
         }
         imported
