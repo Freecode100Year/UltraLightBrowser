@@ -1,8 +1,11 @@
 #include "Library.hpp"
 
+#include "UlbFfi.h"
+
 #include <algorithm>
 #include <fstream>
 #include <mutex>
+#include <memory>
 #include <set>
 #include <shared_mutex>
 #include <sstream>
@@ -78,88 +81,11 @@ std::string HtmlEscape(const std::string& s) {
     return out;
 }
 
-void AppendUtf8(std::string& out, unsigned long cp) {
-    if (cp < 0x80) out += static_cast<char>(cp);
-    else if (cp < 0x800) { out += static_cast<char>(0xC0 | (cp >> 6)); out += static_cast<char>(0x80 | (cp & 0x3F)); }
-    else if (cp < 0x10000) { out += static_cast<char>(0xE0 | (cp >> 12)); out += static_cast<char>(0x80 | ((cp >> 6) & 0x3F)); out += static_cast<char>(0x80 | (cp & 0x3F)); }
-    else if (cp < 0x110000) { out += static_cast<char>(0xF0 | (cp >> 18)); out += static_cast<char>(0x80 | ((cp >> 12) & 0x3F)); out += static_cast<char>(0x80 | ((cp >> 6) & 0x3F)); out += static_cast<char>(0x80 | (cp & 0x3F)); }
-}
-
-std::string HtmlUnescape(const std::string& s) {
-    std::string out;
-    out.reserve(s.size());
-    for (std::size_t i = 0; i < s.size(); ++i) {
-        if (s[i] != '&') { out += s[i]; continue; }
-        const auto semi = s.find(';', i);
-        if (semi == std::string::npos || semi - i > 10) { out += s[i]; continue; }
-        const std::string ent = s.substr(i + 1, semi - i - 1);
-        if (ent == "amp") out += '&';
-        else if (ent == "lt") out += '<';
-        else if (ent == "gt") out += '>';
-        else if (ent == "quot") out += '"';
-        else if (ent == "apos") out += '\'';
-        else if (ent == "nbsp") out += ' ';
-        else if (!ent.empty() && ent[0] == '#') {
-            unsigned long cp = 0;
-            try {
-                cp = (ent.size() > 1 && (ent[1] == 'x' || ent[1] == 'X'))
-                    ? std::stoul(ent.substr(2), nullptr, 16) : std::stoul(ent.substr(1));
-            } catch (...) { out += s.substr(i, semi - i + 1); i = semi; continue; }
-            AppendUtf8(out, cp);
-        } else { out += s.substr(i, semi - i + 1); }
-        i = semi;
-    }
-    return out;
-}
-
 std::string Trim(const std::string& s) {
     const auto b = s.find_first_not_of(" \t\r\n");
     if (b == std::string::npos) return {};
     const auto e = s.find_last_not_of(" \t\r\n");
     return s.substr(b, e - b + 1);
-}
-
-// Case-insensitive search for an ASCII tag/attribute name.
-std::size_t FindCI(const std::string& hay, const std::string& needle, std::size_t from) {
-    if (needle.empty() || hay.size() < needle.size()) return std::string::npos;
-    for (std::size_t i = from; i + needle.size() <= hay.size(); ++i) {
-        bool match = true;
-        for (std::size_t j = 0; j < needle.size(); ++j) {
-            char a = hay[i + j];
-            if (a >= 'A' && a <= 'Z') a = static_cast<char>(a - 'A' + 'a');
-            if (a != needle[j]) { match = false; break; }
-        }
-        if (match) return i;
-    }
-    return std::string::npos;
-}
-
-std::string AttrValue(const std::string& tag, const std::string& name) {
-    constexpr const char* whitespace = " \t\r\n\f";
-    // Walk complete attributes, skipping quoted values so DATA-HREF and text
-    // such as TITLE="href=..." cannot be mistaken for the actual link.
-    auto pos = tag.find_first_of(whitespace);
-    while (pos != std::string::npos && pos < tag.size()) {
-        pos = tag.find_first_not_of(whitespace, pos);
-        if (pos == std::string::npos) break;
-        const auto start = pos;
-        pos = tag.find_first_of("= \t\r\n\f", pos);
-        if (pos == std::string::npos) break;
-        const auto attribute = Lower(tag.substr(start, pos - start));
-        pos = tag.find_first_not_of(whitespace, pos);
-        if (pos == std::string::npos) break;
-        if (tag[pos] != '=') continue; // Boolean attribute; parse the next one.
-        pos = tag.find_first_not_of(whitespace, pos + 1);
-        if (pos == std::string::npos) break;
-        const char quote = tag[pos];
-        const bool quoted = quote == '"' || quote == '\'';
-        const auto valueStart = pos + (quoted ? 1 : 0);
-        const auto end = quoted ? tag.find(quote, valueStart) : tag.find_first_of(whitespace, valueStart);
-        if (quoted && end == std::string::npos) break;
-        if (attribute == name) return tag.substr(valueStart, end == std::string::npos ? end : end - valueStart);
-        pos = end == std::string::npos ? end : end + (quoted ? 1 : 0);
-    }
-    return {};
 }
 
 } // namespace
@@ -473,71 +399,25 @@ std::optional<Bookmark> Library::FindBookmarkByUrl(const std::string& url) const
 }
 
 int Library::ImportNetscapeHtml(const std::string& html, std::int64_t now) {
+    // The file is read by the shared Rust core (rust/ulb-ffi -> linux/ulb-core), the same
+    // code the Linux build runs; nothing here touches the library until it is parsed.
+    struct Link { std::string folder, title, url; };
+    std::vector<Link> links;
+    {
+        const std::unique_ptr<char, void (*)(char*)> raw(ulb_lib_parse_netscape(html.data(), html.size()), ulb_string_free);
+        const json items = raw ? json::parse(raw.get(), nullptr, false) : json();
+        if (items.is_array()) {
+            for (const auto& i : items) links.push_back({Str(i, "folder"), Str(i, "title"), Str(i, "url")});
+        }
+    }
     std::unique_lock lock(m_mutex);
-    // Walk <H3> folder headings and <A HREF> links; nested folders are flattened to
-    // the innermost heading, top-level links go to the default folder.
-    std::vector<std::string> folderStack;
-    std::string pendingFolder;
     std::set<std::string> existing;
     for (const auto& b : m_bookmarks) existing.insert(b.folder + "\n" + b.url);
     int imported = 0;
-    std::size_t pos = 0;
-    while (pos < html.size()) {
-        const auto lt = html.find('<', pos);
-        if (lt == std::string::npos) break;
-        if (html.compare(lt, 4, "<!--") == 0) {
-            const auto end = html.find("-->", lt + 4);
-            if (end == std::string::npos) break;
-            pos = end + 3;
-            continue;
-        }
-        auto gt = lt + 1;
-        char quote = 0;
-        for (; gt < html.size(); ++gt) {
-            const char c = html[gt];
-            if (quote) {
-                if (c == quote) quote = 0;
-            } else if (c == '"' || c == '\'') {
-                quote = c;
-            } else if (c == '>') {
-                break;
-            }
-        }
-        if (gt == html.size()) break;
-        std::string tag = html.substr(lt + 1, gt - lt - 1);
-        std::string name = Lower(tag.substr(0, tag.find_first_of(" \t\r\n")));
-        pos = gt + 1;
-        if (name == "h3") {
-            const auto close = FindCI(html, "</h3>", pos);
-            if (close == std::string::npos) break;
-            pendingFolder = Clip(Trim(HtmlUnescape(html.substr(pos, close - pos))), 128);
-            if (Lower(AttrValue(tag, "personal_toolbar_folder")) == "true") pendingFolder = kFavoritesFolder;
-            pos = close + 5;
-        } else if (name == "dl") {
-            folderStack.push_back(pendingFolder);
-            pendingFolder.clear();
-        } else if (name == "/dl") {
-            if (!folderStack.empty()) folderStack.pop_back();
-        } else if (name == "a") {
-            const auto close = FindCI(html, "</a>", pos);
-            if (close == std::string::npos) break;
-            const std::string url = HtmlUnescape(AttrValue(tag, "href"));
-            const std::string title = Trim(HtmlUnescape(html.substr(pos, close - pos)));
-            pos = close + 4;
-            if (!IsWebUrl(url) || url.size() > kMaxUrl) continue;
-            std::string folder = kBookmarksFolder;
-            for (auto it = folderStack.rbegin(); it != folderStack.rend(); ++it) {
-                if (!it->empty()) { folder = *it; break; }
-            }
-            const std::string lower = Lower(folder);
-            if (lower == "favorites bar" || lower == "bookmarks bar" || lower == "收藏夹栏" ||
-                lower == "书签栏" || lower == "favorites" || lower == "个人收藏") {
-                folder = kFavoritesFolder;
-            }
-            AddFolderLocked(folder);
-            if (!existing.insert(folder + "\n" + url).second) continue;
-            if (!AddBookmarkLocked(title, url, folder, now).empty()) ++imported;
-        }
+    for (const auto& l : links) {
+        AddFolderLocked(l.folder);
+        if (!existing.insert(l.folder + "\n" + l.url).second) continue;
+        if (!AddBookmarkLocked(l.title, l.url, l.folder, now).empty()) ++imported;
     }
     return imported;
 }

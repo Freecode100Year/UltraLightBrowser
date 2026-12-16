@@ -28,10 +28,6 @@ jobs:
         run: |
           g++ -std=c++20 -Wall -Wextra -Werror -Isrc tests/user_agent_test.cpp -o ua-tests
           ./ua-tests
-      - name: Test the user library (bookmarks, history, sites, privacy)
-        run: |
-          g++ -std=c++20 -Wall -Wextra -Werror -Isrc tests/library_test.cpp src/Library.cpp -o library-tests
-          ./library-tests
       - name: Install Rust toolchain
         uses: actions-rust-lang/setup-rust-toolchain@a188e68d0fd2bd36ad51dccb2b07ba6e75105f30 # v2.0.1
       - name: Test ad and tracker blocking rules
@@ -47,6 +43,8 @@ jobs:
           ./extension-tests
           g++ -std=c++20 -Wall -Wextra -Werror -Isrc tests/line_store_test.cpp src/LineStore.cpp rust/ulb-ffi/target/release/libulb_ffi.a -ldl -lpthread -lm -o line-tests
           ./line-tests
+          g++ -std=c++20 -Wall -Wextra -Werror -Isrc tests/library_test.cpp src/Library.cpp rust/ulb-ffi/target/release/libulb_ffi.a -ldl -lpthread -lm -o library-tests
+          ./library-tests
           g++ -std=c++20 -Wall -Wextra -Werror -Isrc tests/user_scripts_test.cpp src/UserScripts.cpp rust/ulb-ffi/target/release/libulb_ffi.a -ldl -lpthread -lm -o userscript-tests
           mkdir -p userscript-inject
           ./userscript-tests userscript-inject

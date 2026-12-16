@@ -331,6 +331,26 @@ pub unsafe extern "C" fn ulb_ls_op(
     .unwrap_or(std::ptr::null_mut())
 }
 
+// ---- Bookmarks ---------------------------------------------------------------
+
+/// Reads the links of a Netscape bookmark file. Returns a JSON array of
+/// `{"folder", "title", "url"}` objects, or null on an internal failure.
+///
+/// # Safety
+/// `html` must be null or valid for reads of `len` bytes.
+#[no_mangle]
+pub unsafe extern "C" fn ulb_lib_parse_netscape(html: *const c_char, len: usize) -> *mut c_char {
+    let text = read_lossy(html, len).into_owned();
+    catch_unwind(|| {
+        let items: Vec<serde_json::Value> = ulb_core::library::parse_netscape_html(&text)
+            .into_iter()
+            .map(|p| serde_json::json!({"folder": p.folder, "title": p.title, "url": p.url}))
+            .collect();
+        into_c_string(serde_json::Value::Array(items).to_string())
+    })
+    .unwrap_or(std::ptr::null_mut())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -460,5 +480,18 @@ mod tests {
         assert!(
             unsafe { ulb_ls_op(b"{}".as_ptr().cast(), 2, b"nope".as_ptr().cast(), 4) }.is_null()
         );
+    }
+
+    #[test]
+    fn bookmark_file_parsing_crosses_the_c_boundary() {
+        let html = "<DL><DT><H3 PERSONAL_TOOLBAR_FOLDER=\"true\">x</H3><DL><DT><A HREF=\"https://a.com/?q=1&amp;r=2\">A &amp; B</A></DL><DT><A HREF=\"javascript:1\">no</A></DL>";
+        let v: serde_json::Value = serde_json::from_str(&take(unsafe {
+            ulb_lib_parse_netscape(html.as_ptr().cast(), html.len())
+        }))
+        .unwrap();
+        assert_eq!(v.as_array().unwrap().len(), 1);
+        assert_eq!(v[0]["url"], "https://a.com/?q=1&r=2");
+        assert_eq!(v[0]["title"], "A & B");
+        assert_eq!(v[0]["folder"], "个人收藏");
     }
 }
