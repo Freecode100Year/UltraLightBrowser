@@ -101,6 +101,33 @@ static void TestStore(const std::filesystem::path& dir) {
     std::filesystem::remove_all(dir);
 }
 
+// A damaged or hand-edited index.json must not throw, and good entries around a bad one still load.
+static void TestDamagedIndex(const std::filesystem::path& dir) {
+    std::filesystem::remove_all(dir);
+    std::filesystem::create_directories(dir);
+    const char* script = "// ==UserScript==\n// @name n\n// @match https://a.test/*\n// ==/UserScript==\nx();";
+    for (const char* id : {"good", "typed"}) std::ofstream(dir / (std::string(id) + ".user.js"), std::ios::binary) << script;
+    std::ofstream(dir / "plain.user.js", std::ios::binary) << "y();";
+    std::ofstream(dir / "index.json") << R"({"scripts":[
+        {"id":5,"enabled":true},
+        {"id":"good","enabled":false},
+        {"id":"typed","enabled":"yes","name":7},
+        {"id":"plain","matches":"https://plain.test/*"},
+        "junk", null])";
+    std::ofstream(dir / "index.json", std::ios::app) << "}";
+    UserScriptStore store(dir);
+    bool threw = false;
+    try { store.Load(); } catch (...) { threw = true; }
+    CHECK(!threw);
+    CHECK(store.Scripts().size() == 3);
+    for (const auto& s : store.Scripts()) {
+        if (s.id == "good") CHECK(!s.enabled);
+        if (s.id == "typed") CHECK(s.enabled);                  // "yes" is not a boolean: default
+        if (s.id == "plain") CHECK(s.matches.empty());          // a string is not a list
+    }
+    std::filesystem::remove_all(dir);
+}
+
 // Fixtures for the injection test.
 static void WriteInjection(const std::filesystem::path& out) {
     const auto tmp = out / "store";
@@ -128,6 +155,7 @@ int main(int argc, char** argv) {
     TestRules();
     TestMeta();
     TestStore(dir);
+    TestDamagedIndex(dir);
     if (argc > 1) WriteInjection(argv[1]);
     if (failures) return EXIT_FAILURE;
     std::cout << "user script tests passed\n";

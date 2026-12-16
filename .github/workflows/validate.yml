@@ -28,6 +28,10 @@ jobs:
         run: |
           g++ -std=c++20 -Wall -Wextra -Werror -Isrc tests/user_agent_test.cpp -o ua-tests
           ./ua-tests
+      - name: Test that a damaged settings file keeps what it can
+        run: |
+          g++ -std=c++20 -Wall -Wextra -Werror -Itests/stubs/config -Isrc tests/config_test.cpp src/Config.cpp -o config-tests
+          ./config-tests
       - name: Install Rust toolchain
         uses: actions-rust-lang/setup-rust-toolchain@a188e68d0fd2bd36ad51dccb2b07ba6e75105f30 # v2.0.1
       - name: Test ad and tracker blocking rules
