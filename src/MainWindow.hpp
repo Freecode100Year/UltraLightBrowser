@@ -156,7 +156,7 @@ private:
     RECT ContentRect() const;       // area for the active tab (excludes sidebar and find bar)
     void UpdateDpiScaling(UINT dpi);
     void ApplyModernTheme();
-    void ApplyWindowOpacity();      // Settings::uiOpacity, 5-100 %
+    void ApplyWindowOpacity();      // Settings::uiOpacity, 15-95 %
 
     // ---- Address bar
     void BeginAddressEdit(const std::wstring& text, bool selectAll);

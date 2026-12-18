@@ -22,8 +22,8 @@ function select(key, options) {
     options.map(([v, t]) => el("option", { value: v, selected: String(s[key]) === String(v) }, t)));
 }
 function opacity(key) {
-  const out = el("span", { class: "opval", text: (s[key] || 100) + "%" });
-  const input = el("input", { type: "range", min: 5, max: 100, step: 1, value: s[key] || 100,
+  const out = el("span", { class: "opval", text: (s[key] || 95) + "%" });
+  const input = el("input", { type: "range", min: 15, max: 95, step: 1, value: s[key] || 95,
     oninput: (e) => { out.textContent = e.target.value + "%"; },
     onchange: (e) => set(key, +e.target.value) });
   return el("span", { class: "range" }, input, out);
@@ -325,7 +325,7 @@ function build() {
       row("后台标签页自动挂起：", select("tabSuspendMinutes", [[0, "永不"], [5, "5 分钟后"], [10, "10 分钟后"], [30, "30 分钟后"], [60, "1 小时后"]]),
         "未播放声音的后台标签页会暂停运行以节省内存和电量，切换回来时自动恢复。"))]),
     section("appearance", "外观",
-      row("界面透明度：", opacity("uiOpacity"), "5%–100%，调低后整个浏览器窗口呈半透明（冰块/玻璃效果），可以透过窗口看到后面的内容。")),
+      row("界面透明度：", opacity("uiOpacity"), "15%–95%，调低后整个浏览器窗口呈半透明（冰块/玻璃效果），可以透过窗口看到后面的内容。")),
     section("search", "搜索",
       row("搜索引擎：", select("searchEngine", [["google", "Google"], ["brave", "Brave"], ["bing", "Bing"], ["duckduckgo", "DuckDuckGo"], ["startpage", "Startpage"], ["baidu", "百度"]]))),
     section("start", "起始页",
