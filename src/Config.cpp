@@ -117,6 +117,7 @@ void Config::Load() {
             readChoice("searchEngine", m_settings.searchEngine, {"google", "brave", "bing", "duckduckgo", "startpage", "baidu"});
             readBool("saveHistory", m_settings.saveHistory);
             readInt("tabSuspendMinutes", m_settings.tabSuspendMinutes, 0, 240);
+            readInt("uiOpacity", m_settings.uiOpacity, 5, 100);
             readBool("startShowFavorites", m_settings.startShowFavorites);
             readBool("startShowReading", m_settings.startShowReading);
             readChoice("startBackground", m_settings.startBackground, {"aurora", "ocean", "sunset", "plain"});
@@ -182,6 +183,7 @@ void Config::Save() {
             {"searchEngine", m_settings.searchEngine},
             {"saveHistory", m_settings.saveHistory},
             {"tabSuspendMinutes", m_settings.tabSuspendMinutes},
+            {"uiOpacity", m_settings.uiOpacity},
             {"startShowFavorites", m_settings.startShowFavorites},
             {"startShowReading", m_settings.startShowReading},
             {"startBackground", m_settings.startBackground},

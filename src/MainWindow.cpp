@@ -9,6 +9,7 @@
 #include <windowsx.h>
 #include <uxtheme.h>
 #include <shellapi.h>
+#include <algorithm>
 #include <cmath>
 #include <nlohmann/json.hpp>
 
@@ -130,6 +131,7 @@ bool MainWindow::Create(HINSTANCE hInstance, int nCmdShow, const std::vector<std
     if (!m_hWnd) return false;
 
     ApplyModernTheme();
+    ApplyWindowOpacity();
     MARGINS margins{0, 0, 1, 0};
     DwmExtendFrameIntoClientArea(m_hWnd, &margins);
     SetWindowPos(m_hWnd, nullptr, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_FRAMECHANGED);
@@ -147,6 +149,19 @@ void MainWindow::ApplyModernTheme() {
     DwmSetWindowAttribute(m_hWnd, DWMWA_WINDOW_CORNER_PREFERENCE, &cornerPref, sizeof(cornerPref));
     DWORD backdropType = 2;  // Mica
     DwmSetWindowAttribute(m_hWnd, DWMWA_SYSTEMBACKDROP_TYPE, &backdropType, sizeof(backdropType));
+}
+
+void MainWindow::ApplyWindowOpacity() {
+    if (!m_hWnd) return;
+    const int percent = std::clamp(Config::Instance().GetSettings().uiOpacity, 5, 100);
+    LONG_PTR ex = GetWindowLongPtrW(m_hWnd, GWL_EXSTYLE);
+    if (percent >= 100) {
+        // Fully opaque: drop the layered style so the window renders exactly as before.
+        if (ex & WS_EX_LAYERED) SetWindowLongPtrW(m_hWnd, GWL_EXSTYLE, ex & ~static_cast<LONG_PTR>(WS_EX_LAYERED));
+        return;
+    }
+    if (!(ex & WS_EX_LAYERED)) SetWindowLongPtrW(m_hWnd, GWL_EXSTYLE, ex | WS_EX_LAYERED);
+    SetLayeredWindowAttributes(m_hWnd, 0, static_cast<BYTE>((percent * 255 + 50) / 100), LWA_ALPHA);
 }
 
 void MainWindow::UpdateDpiScaling(UINT dpi) {

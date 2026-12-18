@@ -12,6 +12,7 @@ button:disabled{opacity:.5;cursor:default}
 button{cursor:pointer;border:0;border-radius:8px;padding:6px 12px;background:#ffffff14}
 button:hover{background:#ffffff22}
 button.primary{background:var(--accent);color:#fff}
+.range{display:flex;align-items:center;gap:10px}.range input{width:200px;accent-color:var(--accent)}.opval{min-width:3.2em;text-align:right;opacity:.8}
 button.primary:hover{background:#5b9dff}
 button.danger{color:var(--danger)}
 button.icon{background:none;padding:4px 6px;color:var(--muted);line-height:1}

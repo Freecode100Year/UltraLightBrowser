@@ -67,6 +67,12 @@ int main() {
              CHECK(rules.count("b.com") == 0);
          });
 
+    Case("window opacity is accepted only within 5-100", R"({"settings":{"uiOpacity":35}})",
+         [](Config& c) { CHECK(c.GetSettings().uiOpacity == 35); });
+    Case("out-of-range or mistyped opacity keeps the opaque default", R"({"settings":{"uiOpacity":2,"searchEngine":"bing"}})",
+         [](Config& c) { CHECK(c.GetSettings().uiOpacity == 100); CHECK(c.GetSettings().searchEngine == "bing"); });
+    Case("string opacity keeps the opaque default", R"({"settings":{"uiOpacity":"50"}})",
+         [](Config& c) { CHECK(c.GetSettings().uiOpacity == 100); });
     Case("not an object at all", "[1,2,3]", [](Config& c) { CHECK(c.GetSettings().enableAdBlock); });
     std::puts("Config tests passed");
     return 0;

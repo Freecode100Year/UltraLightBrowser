@@ -9,7 +9,7 @@
 </p>
 
 <p align="center">
-  <a href="https://dl.freedom8964.com/"><img src="https://img.shields.io/badge/下载-v2.10.12-blue" alt="下载"></a>
+  <a href="https://dl.freedom8964.com/"><img src="https://img.shields.io/badge/下载-v2.11.0-blue" alt="下载"></a>
   <a href="https://github.com/Freecode100Year/UltraLightBrowser"><img src="https://img.shields.io/badge/源码-GitHub-181717?logo=github" alt="GitHub"></a>
   <a href="https://gitlab.com/sj9292008133/UltraLightBrowser"><img src="https://img.shields.io/badge/源码-GitLab-fc6d26?logo=gitlab" alt="GitLab"></a>
   <img src="https://img.shields.io/badge/Windows-10%20%7C%2011%20x64-0078d4?logo=windows" alt="Windows">
@@ -101,7 +101,7 @@ UltraLightBrowser 把这些问题放在一个浏览器里解决：**不用安装
 需要 Windows 10/11 x64 和 [WebView2 Runtime](https://developer.microsoft.com/microsoft-edge/webview2/)（Windows 11 已自带）。下载后建议校验：
 
 ```powershell
-Get-FileHash .\UltraLightBrowser-v2.10.12-Windows-x64.exe -Algorithm SHA256   # 与 SHA256SUMS.txt 对比
+Get-FileHash .\UltraLightBrowser-v2.11.0-Windows-x64.exe -Algorithm SHA256   # 与 SHA256SUMS.txt 对比
 ```
 
 Windows 版在 GitHub 的 Windows 虚拟机上用 Visual Studio 编译，C 运行库静态链接，不用另装 VC++ 运行库。
@@ -530,6 +530,9 @@ tests/                       单元测试、页面资源检查、Windows 界面�
 
 ## 最近更新
 
+- **v2.11.0**（外观）：
+  - 新增「设置 → 外观 → 界面透明度」，5%–100% 滑块，拖动后立即生效；调低后整个浏览器窗口呈半透明（玻璃/冰块效果）。100% 时与以前完全一致。仅 Windows 版；该数值只在 5–100 内才会被接受，写坏了就回到不透明。
+  - Windows 界面冒烟测试改为带断言并在 PR/main 自动运行：通过真实原生桥验证用户脚本解析与「我的线路」存储，失败即报错。
 - **v2.10.12**（稳定性）：
   - 修复设置文件 `config.json` 里某个字段类型写错时，后面所有设置和你自己建的元素屏蔽规则都被跳过、随后被默认值覆盖的问题。现在类型不对的字段单独忽略，其余设置和规则照常读取；规则列表里个别损坏的条目只跳过该条。
   - 同类问题也修在扩展列表（`extensions/index.json`）和用户脚本列表（`index.json`）：字段类型不对时不再抛出异常（扩展列表是在打开第一个窗口时读取的），好的条目照常加载。

@@ -753,7 +753,7 @@ void MainWindow::HandlePageMessage(ICoreWebView2* source, const std::wstring& ra
             return;
         } else if (cmd == "getSettings") {
             result = {{"startupPage", settings.startupPage}, {"newTabPage", settings.newTabPage}, {"homeUrl", U8(settings.startUrl)},
-                      {"searchEngine", settings.searchEngine}, {"tabSuspendMinutes", settings.tabSuspendMinutes},
+                      {"searchEngine", settings.searchEngine}, {"tabSuspendMinutes", settings.tabSuspendMinutes}, {"uiOpacity", settings.uiOpacity},
                       {"startShowFavorites", settings.startShowFavorites}, {"startShowReading", settings.startShowReading},
                       {"startBackground", settings.startBackground}, {"saveHistory", settings.saveHistory},
                       {"enableAdBlock", NativeRequestFilter::Instance().IsEnabled()},
@@ -783,6 +783,10 @@ void MainWindow::HandlePageMessage(ICoreWebView2* source, const std::wstring& ra
                 const std::wstring home = WebViewManager::ResolveInput(W(value.get<std::string>()));
                 if (!Library::IsWebUrl(U8(home))) throw std::runtime_error("主页必须是 http/https 网址");
                 settings.startUrl = home;
+            } else if (key == "uiOpacity") {
+                if (!value.is_number_integer()) throw std::runtime_error("invalid value");
+                settings.uiOpacity = std::clamp(value.get<int>(), 5, 100);
+                ApplyWindowOpacity();
             } else if (key == "tabSuspendMinutes") {
                 if (!value.is_number_integer()) throw std::runtime_error("invalid value");
                 settings.tabSuspendMinutes = std::clamp(value.get<int>(), 0, 240);
