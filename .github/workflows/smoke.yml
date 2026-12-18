@@ -1,6 +1,11 @@
 name: UI smoke
 on:
   workflow_dispatch:
+  pull_request:
+    paths: ['src/**', 'ui/**', 'rust/**', 'linux/ulb-core/**', 'tests/smoke-ui.ps1', '.github/workflows/smoke.yml', 'CMakeLists.txt']
+  push:
+    branches: [main]
+    paths: ['src/**', 'ui/**', 'rust/**', 'linux/ulb-core/**', 'tests/smoke-ui.ps1']
 jobs:
   smoke:
     runs-on: windows-2022

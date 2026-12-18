@@ -309,6 +309,66 @@ const open = async (pred) => {
 '@ | Set-Content v280b.js
 node v280b.js
 Shot "20-v280-settings"
+
+# v2.11: assertions on the Rust-backed paths (user scripts, 我的线路 store) through the real native bridge.
+# Unlike the steps above this one FAILS the job when something is off.
+@'
+const WS = require('ws');
+const open = async (pred) => {
+  const list = await (await fetch('http://127.0.0.1:9222/json/list')).json();
+  const t = list.find(pred);
+  if (!t) throw new Error('settings page target not found');
+  const ws = new WS(t.webSocketDebuggerUrl); await new Promise(r => ws.on('open', r));
+  let n = 0; const pend = new Map();
+  ws.on('message', m => { const d = JSON.parse(m); if (pend.has(d.id)) { pend.get(d.id)(d.result); pend.delete(d.id); } });
+  const send = (method, params = {}) => new Promise(r => { const id = ++n; pend.set(id, r); ws.send(JSON.stringify({id, method, params})); });
+  const ev = async (e) => { const r = await send('Runtime.evaluate', {expression: e, awaitPromise: true, returnByValue: true}); if (r.exceptionDetails) throw new Error('EXC ' + JSON.stringify(r.exceptionDetails).slice(0, 300)); return r.result.value; };
+  return { ev };
+};
+let failed = 0;
+const check = (name, ok, detail) => { console.log((ok ? 'ASSERT-OK   ' : 'ASSERT-FAIL ') + name + (ok ? '' : '  -> ' + detail)); if (!ok) failed++; };
+(async () => {
+  const page = await open(t => t.type === 'page' && t.url.includes('settings.html'));
+  const call = (cmd, args) => page.ev(`ULB.call(${JSON.stringify(cmd)}, ${JSON.stringify(args || {})}).then(r => JSON.stringify(r === undefined ? null : r), e => JSON.stringify({__err: e.message}))`).then(JSON.parse);
+
+  // user script with a metadata block -> parsed by ulb_us_parse_meta
+  const code = '// ==UserScript==\n// @name         SmokeRust\n// @version      1.2.3\n// @match        https://*.smoke-example.org/*\n// @run-at       document-start\n// ==/UserScript==\nwindow.__smoke = 1;\n';
+  check('installScript ok', (await call('installScript', {code, name: 'smoke.user.js', sites: ''})) === true, 'install failed');
+  const scripts = await call('getScripts');
+  const sc = Array.isArray(scripts) ? scripts.find(x => x.name === 'SmokeRust') : null;
+  check('script listed with parsed name', !!sc, JSON.stringify(scripts));
+  check('script version parsed', !!sc && sc.version === '1.2.3', JSON.stringify(sc));
+  check('script @match kept', !!sc && sc.sites.includes('https://*.smoke-example.org/*'), JSON.stringify(sc));
+  check('script run-at parsed', !!sc && /start/.test(sc.runAt), JSON.stringify(sc));
+  if (sc) {
+    check('script can be disabled', (await call('setScriptEnabled', {id: sc.id, enabled: false})) !== null, 'setScriptEnabled');
+    const again = (await call('getScripts')).find(x => x.id === sc.id);
+    check('disabled flag persisted', !!again && again.enabled === false, JSON.stringify(again));
+    await call('removeScript', {id: sc.id});
+    check('script removed', !(await call('getScripts')).some(x => x.id === sc.id), 'still listed');
+  }
+
+  // plain JavaScript with the sites given separately
+  await call('installScript', {code: 'console.log(1)', name: 'plain.js', sites: 'https://plain-smoke.example/*'});
+  const plain = (await call('getScripts')).find(x => x.name === 'plain.js' || x.name === 'plain');
+  check('plain script installed for the given site', !!plain && plain.sites.some(s => s.includes('plain-smoke.example')), JSON.stringify(plain));
+  if (plain) await call('removeScript', {id: plain.id});
+
+  // 我的线路: the earlier step added t1 + s1 and one invalid vless link
+  const lines = JSON.stringify(await call('getLines'));
+  check('lines store holds t1', lines.includes('t1'), lines.slice(0, 300));
+  check('lines store holds s1', lines.includes('s1'), lines.slice(0, 300));
+  check('invalid link not stored', !lines.includes('#bad') && !lines.includes('grpc'), lines.slice(0, 300));
+  const dup = await call('addLines', {text: 'trojan://pw@example.com:443?sni=example.com#t1'});
+  check('re-adding a line is a duplicate', dup && dup.added === 0 && dup.duplicate === 1, JSON.stringify(dup));
+
+  console.log(failed ? 'SMOKE-ASSERT FAILED ' + failed : 'SMOKE-ASSERT PASSED');
+  process.exit(failed ? 1 : 0);
+})().catch(e => { console.log('ASSERT-ERR', e.message); process.exit(1); });
+'@ | Set-Content asserts.js
+node asserts.js
+$assertExit = $LASTEXITCODE
 Stop-Process -Name UltraLightBrowser -Force -ErrorAction SilentlyContinue
 Stop-Process $web -Force -ErrorAction SilentlyContinue
 "SMOKE-LINESFILE " + (Test-Path "$app\warp\lines.dat") + " old line.dat " + (Test-Path "$app\warp\line.dat")
+if ($assertExit -ne 0) { Write-Error "smoke assertions failed"; exit 1 }
