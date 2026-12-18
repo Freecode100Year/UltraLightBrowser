@@ -39,6 +39,7 @@ struct AppSettings {
     std::string newTabPage = "home";            // home / start (favorites page) / blank
     std::string searchEngine = "google";        // google / brave / bing / duckduckgo / startpage / baidu
     bool saveHistory = true;
+    int uiOpacity = 100;                        // Window opacity in percent (5-100).
     int tabSuspendMinutes = 10;                 // 0 = never
     bool startShowFavorites = true;
     bool startShowReading = true;
