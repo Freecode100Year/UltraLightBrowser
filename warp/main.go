@@ -160,9 +160,13 @@ func dial(ctx context.Context, t *Tunnel, host string, port int) (net.Conn, erro
 		if len(addrs) == 0 {
 			return nil, fmt.Errorf("no address for %s", host)
 		}
-		return dialFirst(ctx, addrs, port, func(ctx context.Context, a string) (net.Conn, error) {
+		c, err := dialFirst(ctx, addrs, port, func(ctx context.Context, a string) (net.Conn, error) {
 			return nt.DialContext(ctx, "tcp", a)
 		})
+		if err != nil {
+			tunnelDNS.Forget(host) // the addresses may be stale
+		}
+		return c, err
 	}
 	if *failClosed {
 		return nil, fmt.Errorf("tunnel down")
