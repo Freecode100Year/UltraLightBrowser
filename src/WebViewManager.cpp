@@ -21,6 +21,10 @@
 #include <cstdlib>
 #include <filesystem>
 #include <bcrypt.h>
+#include <tlhelp32.h>
+#include <cwctype>
+#include <map>
+#include <set>
 #include <mmdeviceapi.h>
 #include "AudioEndpoint.hpp"
 
@@ -36,6 +40,72 @@ using namespace Microsoft::WRL;
 namespace UltraLight {
 
 namespace {
+
+// 0x8007139F (invalid state) means a msedgewebview2.exe that was started with other options
+// still owns our profile, typically a leftover of the previous version after an update.
+// Close exactly those: WebView2 processes whose command line names our data folder and
+// that do not descend from this process. Other apps' WebView2 processes are never touched.
+// Returns how many were closed.
+struct NtUnicodeString {  // UNICODE_STRING, declared here to avoid pulling in winternl.h
+    USHORT Length;
+    USHORT MaximumLength;
+    PWSTR Buffer;
+};
+
+int CloseStaleWebView2(const std::filesystem::path& appData) {
+    if (AppShell::AnotherInstanceRunning()) return 0;  // a live copy of the browser owns them
+    std::wstring needle = appData.wstring();
+    if (needle.size() < 8) return 0;
+    for (auto& ch : needle) ch = static_cast<wchar_t>(towlower(ch));
+
+    using QueryFn = LONG(WINAPI*)(HANDLE, ULONG, PVOID, ULONG, PULONG);
+    static const auto query = reinterpret_cast<QueryFn>(
+        reinterpret_cast<void*>(GetProcAddress(GetModuleHandleW(L"ntdll.dll"), "NtQueryInformationProcess")));
+    if (!query) return 0;
+
+    HANDLE snap = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0);
+    if (snap == INVALID_HANDLE_VALUE) return 0;
+    std::map<DWORD, DWORD> parent;
+    std::vector<DWORD> candidates;
+    PROCESSENTRY32W pe{sizeof(pe)};
+    for (BOOL ok = Process32FirstW(snap, &pe); ok; ok = Process32NextW(snap, &pe)) {
+        parent[pe.th32ProcessID] = pe.th32ParentProcessID;
+        if (_wcsicmp(pe.szExeFile, L"msedgewebview2.exe") == 0) candidates.push_back(pe.th32ProcessID);
+    }
+    CloseHandle(snap);
+
+    const DWORD self = GetCurrentProcessId();
+    auto isOurs = [&](DWORD pid) {
+        for (int depth = 0; depth < 16 && pid; ++depth) {
+            if (pid == self) return true;
+            const auto it = parent.find(pid);
+            if (it == parent.end()) return false;
+            pid = it->second;
+        }
+        return false;
+    };
+
+    int closed = 0;
+    for (DWORD pid : candidates) {
+        if (isOurs(pid)) continue;
+        HANDLE h = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION | PROCESS_TERMINATE, FALSE, pid);
+        if (!h) continue;
+        std::vector<BYTE> buf(8192);
+        ULONG len = 0;
+        // ProcessCommandLineInformation = 60 (Windows 8.1+): a UNICODE_STRING followed by its text.
+        if (query(h, 60, buf.data(), static_cast<ULONG>(buf.size()), &len) == 0 && len >= sizeof(NtUnicodeString)) {
+            const auto* us = reinterpret_cast<const NtUnicodeString*>(buf.data());
+            std::wstring cmd(us->Buffer, us->Length / sizeof(wchar_t));
+            for (auto& ch : cmd) ch = static_cast<wchar_t>(towlower(ch));
+            if (cmd.find(needle) != std::wstring::npos && TerminateProcess(h, 0)) {
+                WaitForSingleObject(h, 1500);
+                ++closed;
+            }
+        }
+        CloseHandle(h);
+    }
+    return closed;
+}
 
 void ShowWebView2InitError(HWND hWnd, const wchar_t* stage, HRESULT hr) {
     wchar_t hexCode[32]{};
@@ -264,6 +334,7 @@ void WebViewManager::CreateEnvironment(HWND errorOwner, EnvironmentCallback done
             [errorOwner, done, attempt](HRESULT result, ICoreWebView2Environment* env) -> HRESULT {
                 if (FAILED(result) || !env) {
                     if ((result == HRESULT_FROM_WIN32(ERROR_INVALID_STATE) || result == static_cast<HRESULT>(0x8007139F)) && attempt < 2) {
+                        if (attempt == 0) CloseStaleWebView2(Config::Instance().GetAppDataPath());
                         Sleep(500);
                         CreateEnvironment(errorOwner, done, attempt + 1);
                         return S_OK;
@@ -278,6 +349,7 @@ void WebViewManager::CreateEnvironment(HWND errorOwner, EnvironmentCallback done
 
     if (FAILED(hr)) {
         if ((hr == HRESULT_FROM_WIN32(ERROR_INVALID_STATE) || hr == static_cast<HRESULT>(0x8007139F)) && attempt < 2) {
+            if (attempt == 0) CloseStaleWebView2(Config::Instance().GetAppDataPath());
             Sleep(500);
             CreateEnvironment(errorOwner, done, attempt + 1);
             return;
@@ -307,7 +379,8 @@ HRESULT WebViewManager::CreateController(int attempt) {
             }
             if (FAILED(res) || !controller) {
                 if ((res == HRESULT_FROM_WIN32(ERROR_INVALID_STATE) || res == static_cast<HRESULT>(0x8007139F)) && attempt < 2) {
-                    Sleep(500);
+                    if (attempt == 0) CloseStaleWebView2(Config::Instance().GetAppDataPath());
+                    Sleep(attempt == 0 ? 1000 : 500);
                     CreateController(attempt + 1);
                     return S_OK;
                 }
