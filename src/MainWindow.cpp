@@ -153,7 +153,7 @@ void MainWindow::ApplyModernTheme() {
 
 void MainWindow::ApplyWindowOpacity() {
     if (!m_hWnd) return;
-    const int percent = std::clamp(Config::Instance().GetSettings().uiOpacity, 15, 95);
+    const int percent = std::clamp(Config::Instance().GetSettings().uiOpacity, 15, 100);
     LONG_PTR ex = GetWindowLongPtrW(m_hWnd, GWL_EXSTYLE);
     if (percent >= 100) {
         // Fully opaque: drop the layered style so the window renders exactly as before.

@@ -9,7 +9,7 @@
 </p>
 
 <p align="center">
-  <a href="https://dl.freedom8964.com/"><img src="https://img.shields.io/badge/下载-v2.11.3-blue" alt="下载"></a>
+  <a href="https://dl.freedom8964.com/"><img src="https://img.shields.io/badge/下载-v2.11.4-blue" alt="下载"></a>
   <a href="https://github.com/Freecode100Year/UltraLightBrowser"><img src="https://img.shields.io/badge/源码-GitHub-181717?logo=github" alt="GitHub"></a>
   <a href="https://gitlab.com/sj9292008133/UltraLightBrowser"><img src="https://img.shields.io/badge/源码-GitLab-fc6d26?logo=gitlab" alt="GitLab"></a>
   <img src="https://img.shields.io/badge/Windows-10%20%7C%2011%20x64-0078d4?logo=windows" alt="Windows">
@@ -101,7 +101,7 @@ UltraLightBrowser 把这些问题放在一个浏览器里解决：**不用安装
 需要 Windows 10/11 x64 和 [WebView2 Runtime](https://developer.microsoft.com/microsoft-edge/webview2/)（Windows 11 已自带）。下载后建议校验：
 
 ```powershell
-Get-FileHash .\UltraLightBrowser-v2.11.3-Windows-x64.exe -Algorithm SHA256   # 与 SHA256SUMS.txt 对比
+Get-FileHash .\UltraLightBrowser-v2.11.4-Windows-x64.exe -Algorithm SHA256   # 与 SHA256SUMS.txt 对比
 ```
 
 Windows 版在 GitHub 的 Windows 虚拟机上用 Visual Studio 编译，C 运行库静态链接，不用另装 VC++ 运行库。
@@ -530,6 +530,9 @@ tests/                       单元测试、页面资源检查、Windows 界面�
 
 ## 最近更新
 
+- **v2.11.4**：
+  - 界面透明度范围改为 15%–100%，默认 100%（不透明）。之前版本如果已经保存过 95%，需要在 设置 → 外观 把滑块拖回 100%。
+  - 视频/流媒体缓存加大：HTTP 磁盘缓存由 200 MB 提到 4 GB，另加 2 GB 的媒体缓存上限（Chromium 的 `--disk-cache-size` / `--media-cache-size`）。缓存只是上限，实际占用随看过的内容增长，不会一开始就占满；可以在 隐私 里清除。
 - **v2.11.3**：设置页在「我的线路」上方新增「获取线路」，放了 vpn.freedom8964.com 的链接（点击在新标签页打开），左侧导航也加了入口。
 - **v2.11.2**（网络）：WARP 隧道内的域名解析加了 60 秒的短时缓存，同一时刻对同一域名的多个解析合并成一次。浏览器打开一个页面常常对同几个域名建立很多连接，以前每个连接都要先向隧道里的 Cloudflare DNS 走一趟往返，现在后面的连接直接复用结果。解析失败不缓存；连接失败时会丢弃该域名的缓存；隧道重建后不会沿用旧隧道的结果。新增 3 项单元测试（含并发合并，用 `-race` 跑过）。「我的线路」模式的解析本来就在线路远端完成，不受影响。
 - **v2.11.1**：界面透明度范围改为 15%–95%（默认 95%）。拖到最左边是 15%，不再会透明到看不见；设置文件里超出范围的值会回到默认。

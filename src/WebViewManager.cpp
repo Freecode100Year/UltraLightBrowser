@@ -232,7 +232,8 @@ void WebViewManager::CreateEnvironment(HWND errorOwner, EnvironmentCallback done
         L"--enable-features=" + features + L" "
         L"--enable-hardware-overlays=\"single-fullscreen,single-on-top,underlay\" "
         L"--enable-native-gpu-memory-buffers "
-        L"--disk-cache-size=209715200 "
+        L"--disk-cache-size=4294967296 "   // 4 GB HTTP cache (was 200 MB): holds far more video segments
+        L"--media-cache-size=2147483648 "   // 2 GB media cache
         L"--disable-features=Translate,OptimizationHints,MediaRouter "
         L"--disable-sync "
         L"--disable-domain-reliability "
