@@ -28,6 +28,7 @@ static void TestDisplay() {
     CHECK(LineStore::ProtocolOf("hysteria2://pw@example.com:443") == "Hysteria2");
     CHECK(LineStore::ProtocolOf("hy2://pw@example.com:443") == "Hysteria2");
     CHECK(LineStore::ProtocolOf("wireguard://abc") == "WireGuard");
+    CHECK(LineStore::ProtocolOf("socks5://u:p@example.com:1080") == "SOCKS5");
     CHECK(LineStore::NameOf("vless://x@h:1#%0A%0A") == "VLESS h:1");  // blank name falls back
 }
 

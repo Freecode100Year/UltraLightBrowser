@@ -25,6 +25,7 @@ import (
 	"github.com/xtls/xray-core/core"
 	"github.com/xtls/xray-core/proxy/shadowsocks"
 	ss2022 "github.com/xtls/xray-core/proxy/shadowsocks_2022"
+	"github.com/xtls/xray-core/proxy/socks"
 	"github.com/xtls/xray-core/proxy/trojan"
 	"github.com/xtls/xray-core/proxy/vless"
 	vlessout "github.com/xtls/xray-core/proxy/vless/outbound"
@@ -108,6 +109,8 @@ func parseShare(link string) (proxy *serial.TypedMessage, stream *internet.Strea
 		return parseVmess(link)
 	case "ss":
 		return parseSS(link)
+	case "socks", "socks5", "socks5h":
+		return parseSocks(link)
 	case "wireguard":
 		return nil, nil, "", 0, fmt.Errorf("WireGuard 配置应通过文件导入")
 	}
@@ -162,6 +165,48 @@ func parseVless(link string) (*serial.TypedMessage, *internet.StreamConfig, stri
 	}
 	account := &vless.Account{Id: u.User.Username(), Flow: flow, Encryption: enc}
 	out := &vlessout.Config{Vnext: endpoint(host, port, serial.ToTypedMessage(account))}
+	return serial.ToTypedMessage(out), stream, host, port, nil
+}
+
+// socks5://[user:pass@]host:port, also the v2rayN form socks://base64(user:pass)@host:port.
+// SOCKS5 itself is not encrypted: add security=tls to the link to wrap it in TLS.
+func parseSocks(link string) (*serial.TypedMessage, *internet.StreamConfig, string, int, error) {
+	u, err := url.Parse(link)
+	if err != nil {
+		return nil, nil, "", 0, fmt.Errorf("socks5:// 链接格式不正确")
+	}
+	host, port, err := hostPort(u)
+	if err != nil {
+		return nil, nil, "", 0, err
+	}
+	p, err := queryParams(u.RawQuery)
+	if err != nil {
+		return nil, nil, "", 0, err
+	}
+	stream, err := streamConfig(p, host, "none")
+	if err != nil {
+		return nil, nil, "", 0, err
+	}
+	var user, pass string
+	if u.User != nil {
+		user = u.User.Username()
+		pass, _ = u.User.Password()
+		if _, hasPass := u.User.Password(); !hasPass && user != "" {
+			if raw, err := decodeB64(user); err == nil {
+				if name, secret, ok := strings.Cut(string(raw), ":"); ok && name != "" {
+					user, pass = name, secret
+				}
+			}
+		}
+	}
+	server := &protocol.ServerEndpoint{
+		Address: xnet.NewIPOrDomain(xnet.ParseAddress(host)),
+		Port:    uint32(port),
+	}
+	if user != "" {
+		server.User = &protocol.User{Account: serial.ToTypedMessage(&socks.Account{Username: user, Password: pass})}
+	}
+	out := &socks.ClientConfig{Server: []*protocol.ServerEndpoint{server}}
 	return serial.ToTypedMessage(out), stream, host, port, nil
 }
 

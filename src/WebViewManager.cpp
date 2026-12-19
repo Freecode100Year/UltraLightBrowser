@@ -1031,24 +1031,26 @@ HRESULT WebViewManager::ApplyUserAgentProfile(const std::string& profile, bool r
         if (m_defaultUserAgent.empty()) return E_FAIL;
     }
 #if __has_include(<nlohmann/json.hpp>)
-    if (profile == "macos-edge") {
-        if (m_macSpoofActive || m_spoofStarting) {
-            if (reloadPage && m_macSpoofActive) Reload();
+    if (IsSpoofProfile(profile)) {
+        if (m_spoofStarting) return S_OK;
+        if (m_macSpoofActive && m_spoofProfile == profile) {
+            if (reloadPage) Reload();
             return S_OK;
         }
         if (BuildUserAgent(m_defaultUserAgent, profile).empty()) return E_INVALIDARG;
+        if (m_macSpoofActive) DisableMacSpoof();  // switching from the other override
         // Hold the first navigation until the override is in place so no
         // request ever leaves with the Windows identity.
         if (!s_capturedUaMetadata.empty()) {
             // Metadata already probed for this runtime: apply before the first navigation.
-            EnableMacSpoof(StringUtils::WideToUtf8(s_capturedUaMetadata));
+            EnableMacSpoof(StringUtils::WideToUtf8(s_capturedUaMetadata), profile);
             if (reloadPage) Reload();
             return S_OK;
         }
         m_spoofStarting = true;
-        CaptureUaMetadata([this, reloadPage](const std::string& captured) {
+        CaptureUaMetadata([this, reloadPage, profile](const std::string& captured) {
             if (!captured.empty()) s_capturedUaMetadata = StringUtils::Utf8ToWide(captured);
-            EnableMacSpoof(captured);
+            EnableMacSpoof(captured, profile);
             m_spoofStarting = false;
             if (!m_pendingNavigation.empty()) {
                 const std::wstring url = std::move(m_pendingNavigation);
@@ -1066,7 +1068,7 @@ HRESULT WebViewManager::ApplyUserAgentProfile(const std::string& profile, bool r
     }
     return S_OK;
 #else
-    return profile == "macos-edge" ? E_NOTIMPL : S_OK;
+    return IsSpoofProfile(profile) ? E_NOTIMPL : S_OK;
 #endif
 }
 
@@ -1148,9 +1150,10 @@ void WebViewManager::CaptureUaMetadata(std::function<void(const std::string&)> d
                         [this](ICoreWebView2* sender, ICoreWebView2NavigationCompletedEventArgs*) -> HRESULT {
                             const json params = {
                                 {"expression", "(async()=>{const d=navigator.userAgentData;const h=await d.getHighEntropyValues("
-                                               "['fullVersionList','uaFullVersion','formFactors']);return JSON.stringify("
+                                               "['fullVersionList','uaFullVersion','formFactors','platformVersion','architecture','bitness']);return JSON.stringify("
                                                "{brands:d.brands,fullVersionList:h.fullVersionList,uaFullVersion:h.uaFullVersion,"
-                                               "formFactors:h.formFactors||null});})()"},
+                                               "formFactors:h.formFactors||null,platformVersion:h.platformVersion||null,"
+                                               "architecture:h.architecture||null,bitness:h.bitness||null});})()"},
                                 {"awaitPromise", true}, {"returnByValue", true}};
                             sender->CallDevToolsProtocolMethod(L"Runtime.evaluate",
                                 StringUtils::Utf8ToWide(params.dump()).c_str(),
@@ -1176,10 +1179,16 @@ void WebViewManager::CaptureUaMetadata(std::function<void(const std::string&)> d
     if (FAILED(hr)) FinishProbe({});
 }
 
-void WebViewManager::EnableMacSpoof(const std::string& capturedJson) {
+void WebViewManager::EnableMacSpoof(const std::string& capturedJson, const std::string& profile) {
     if (!m_webView) return;
+    const bool mac = profile == "macos-edge";
+    // The brand the page is told it runs in: the Windows profile presents Google Chrome.
+    const std::string brandName = mac ? "Microsoft Edge" : "Google Chrome";
+    m_spoofProfile = profile;
     json meta = {
-        {"platform", "macOS"}, {"platformVersion", Config::Instance().GetSettings().macPlatformVersion}, {"architecture", "arm"},
+        {"platform", mac ? "macOS" : "Windows"},
+        {"platformVersion", mac ? Config::Instance().GetSettings().macPlatformVersion : std::string("15.0.0")},
+        {"architecture", mac ? "arm" : "x86"},
         {"model", ""}, {"mobile", false}, {"bitness", "64"}, {"wow64", false},
         {"formFactors", json::array({"Desktop"})}};
     bool captured = false;
@@ -1187,17 +1196,41 @@ void WebViewManager::EnableMacSpoof(const std::string& capturedJson) {
         const auto c = json::parse(capturedJson);
         const auto isArray = [&c](const char* key) { return c.contains(key) && c[key].is_array(); };
         if (isArray("brands") && !c["brands"].empty() && isArray("fullVersionList")) {
-            // Real Edge does not list the "Microsoft Edge WebView2" brand.
-            const auto withoutWebView2 = [](const json& list) {
+            // Real Edge does not list the "Microsoft Edge WebView2" brand, and Chrome lists
+            // "Google Chrome" (same version as Chromium) instead of any Microsoft brand.
+            std::string chromiumFull;
+            for (const auto& b : c["fullVersionList"]) {
+                if (b.is_object() && b.value("brand", std::string()) == "Chromium") chromiumFull = b.value("version", std::string());
+            }
+            const auto rebrand = [&](const json& list, bool full) {
                 json out = json::array();
                 for (const auto& b : list) {
-                    if (!(b.is_object() && b.contains("brand") && b["brand"] == "Microsoft Edge WebView2")) out.push_back(b);
+                    if (!b.is_object() || !b.contains("brand") || !b["brand"].is_string()) continue;
+                    const std::string name = b["brand"].get<std::string>();
+                    if (name == "Microsoft Edge WebView2") continue;
+                    if (!mac && name == "Microsoft Edge") {
+                        json nb = b;
+                        nb["brand"] = brandName;
+                        if (full && !chromiumFull.empty()) nb["version"] = chromiumFull;
+                        out.push_back(nb);
+                        continue;
+                    }
+                    out.push_back(b);
                 }
                 return out;
             };
-            meta["brands"] = withoutWebView2(c["brands"]);
-            meta["fullVersionList"] = withoutWebView2(c["fullVersionList"]);
-            if (c.contains("uaFullVersion") && c["uaFullVersion"].is_string()) meta["fullVersion"] = c["uaFullVersion"];
+            meta["brands"] = rebrand(c["brands"], false);
+            meta["fullVersionList"] = rebrand(c["fullVersionList"], true);
+            if (mac) {
+                if (c.contains("uaFullVersion") && c["uaFullVersion"].is_string()) meta["fullVersion"] = c["uaFullVersion"];
+            } else {
+                meta["fullVersion"] = !chromiumFull.empty() ? json(chromiumFull)
+                    : (c.contains("uaFullVersion") && c["uaFullVersion"].is_string() ? c["uaFullVersion"] : json(""));
+                // Windows keeps the machine's real values.
+                for (const char* key : {"platformVersion", "architecture", "bitness"}) {
+                    if (c.contains(key) && c[key].is_string() && !c[key].get<std::string>().empty()) meta[key] = c[key];
+                }
+            }
             if (isArray("formFactors")) meta["formFactors"] = c["formFactors"];
             captured = true;
         }
@@ -1210,38 +1243,40 @@ void WebViewManager::EnableMacSpoof(const std::string& capturedJson) {
         const int major = std::atoi(chrome.c_str());
         const std::string majorStr = std::to_string(major);
         json brands = json::array(), full = json::array();
-        for (const auto& [b, v] : GreasedBrandList(major, "Microsoft Edge", majorStr, majorStr)) {
+        const std::string full0 = mac ? edge : chrome;  // Chrome's own version has no Edge build number
+        for (const auto& [b, v] : GreasedBrandList(major, brandName, majorStr, majorStr)) {
             brands.push_back({{"brand", b}, {"version", v}});
-            const bool grease = b != "Microsoft Edge" && b != "Chromium";
-            full.push_back({{"brand", b}, {"version", grease ? v + ".0.0.0" : edge}});
+            const bool grease = b != brandName && b != "Chromium";
+            full.push_back({{"brand", b}, {"version", grease ? v + ".0.0.0" : full0}});
         }
         meta["brands"] = brands;
         meta["fullVersionList"] = full;
-        meta["fullVersion"] = edge;
+        meta["fullVersion"] = full0;
     }
     const json ov = {
-        {"userAgent", StringUtils::WideToUtf8(BuildUserAgent(m_defaultUserAgent, "macos-edge"))},
-        {"platform", "MacIntel"},
+        {"userAgent", StringUtils::WideToUtf8(BuildUserAgent(m_defaultUserAgent, profile))},
+        {"platform", mac ? "MacIntel" : "Win32"},
         {"userAgentMetadata", meta}};
     m_macOverrideParams = ov.dump();
-    m_stealthSource = BuildMacStealthScript(SessionMacDeviceProfile());
-    const std::wstring quotedUa = StringUtils::Utf8ToWide(ov["userAgent"].dump());
-    const auto at = m_stealthSource.find(kMacUaPlaceholder);
-    if (at != std::wstring::npos) m_stealthSource.replace(at, wcslen(kMacUaPlaceholder), quotedUa);
-
+    m_stealthSource.clear();
     CallCdp(L"Emulation.setUserAgentOverride", m_macOverrideParams);
-    // macOS uses overlay scrollbars: no layout width, unlike Windows' ~17px.
-    CallCdp(L"Emulation.setScrollbarsHidden", R"({"hidden":true})");
-
-    m_webView->AddScriptToExecuteOnDocumentCreated(m_stealthSource.c_str(),
-        Callback<ICoreWebView2AddScriptToExecuteOnDocumentCreatedCompletedHandler>(
-            [this](HRESULT hr, LPCWSTR id) -> HRESULT {
-                if (SUCCEEDED(hr) && id) {
-                    if (m_macSpoofActive) m_stealthScriptId = id;
-                    else if (m_webView) m_webView->RemoveScriptToExecuteOnDocumentCreated(id);
-                }
-                return S_OK;
-            }).Get());
+    if (mac) {
+        m_stealthSource = BuildMacStealthScript(SessionMacDeviceProfile());
+        const std::wstring quotedUa = StringUtils::Utf8ToWide(ov["userAgent"].dump());
+        const auto at = m_stealthSource.find(kMacUaPlaceholder);
+        if (at != std::wstring::npos) m_stealthSource.replace(at, wcslen(kMacUaPlaceholder), quotedUa);
+        // macOS uses overlay scrollbars: no layout width, unlike Windows' ~17px.
+        CallCdp(L"Emulation.setScrollbarsHidden", R"({"hidden":true})");
+        m_webView->AddScriptToExecuteOnDocumentCreated(m_stealthSource.c_str(),
+            Callback<ICoreWebView2AddScriptToExecuteOnDocumentCreatedCompletedHandler>(
+                [this](HRESULT hr, LPCWSTR id) -> HRESULT {
+                    if (SUCCEEDED(hr) && id) {
+                        if (m_macSpoofActive) m_stealthScriptId = id;
+                        else if (m_webView) m_webView->RemoveScriptToExecuteOnDocumentCreated(id);
+                    }
+                    return S_OK;
+                }).Get());
+    }
 
     // Out-of-process iframes and workers get their own DevTools targets; pause
     // each at start, apply the same identity, then let it run.
@@ -1284,12 +1319,14 @@ void WebViewManager::OnTargetAttached(const std::wstring& paramsJson) {
     if (m_macSpoofActive) {
         if (type == "iframe") {
             CallCdp(L"Emulation.setUserAgentOverride", m_macOverrideParams, sid);
-            CallCdp(L"Emulation.setScrollbarsHidden", R"({"hidden":true})", sid);
+            if (m_spoofProfile == "macos-edge") CallCdp(L"Emulation.setScrollbarsHidden", R"({"hidden":true})", sid);
             CallCdp(L"Target.setAutoAttach", R"({"autoAttach":true,"waitForDebuggerOnStart":true,"flatten":true})", sid);
         } else if (type == "worker" || type == "service_worker" || type == "shared_worker") {
             CallCdp(L"Network.setUserAgentOverride", m_macOverrideParams, sid);
-            const json eval = {{"expression", StringUtils::WideToUtf8(m_stealthSource)}};
-            CallCdp(L"Runtime.evaluate", eval.dump(), sid);
+            if (!m_stealthSource.empty()) {
+                const json eval = {{"expression", StringUtils::WideToUtf8(m_stealthSource)}};
+                CallCdp(L"Runtime.evaluate", eval.dump(), sid);
+            }
         }
     }
     // Commands on a session run in order; always resume so nothing stays paused.
@@ -1298,6 +1335,7 @@ void WebViewManager::OnTargetAttached(const std::wstring& paramsJson) {
 
 void WebViewManager::DisableMacSpoof() {
     m_macSpoofActive = false;
+    m_spoofProfile.clear();
     if (!m_webView) return;
     if (m_targetEventsHooked) {
         CallCdp(L"Target.setAutoAttach", R"({"autoAttach":false,"waitForDebuggerOnStart":false,"flatten":true})");
@@ -1318,7 +1356,7 @@ bool WebViewManager::PrefetchAllowed() {
     // Chromium does not prefetch while a proxy is configured
     // (PrefetchNotEligibleExistingProxy), and WARP is a proxy.
     const auto& s = Config::Instance().GetSettings();
-    return s.userAgentProfile != "macos-edge" && WarpManager::Instance().BrowserArguments().empty();
+    return s.userAgentProfile == "default" && WarpManager::Instance().BrowserArguments().empty();
 }
 
 void WebViewManager::UpdateHoverPrefetch() {

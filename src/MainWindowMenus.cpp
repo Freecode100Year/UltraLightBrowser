@@ -206,8 +206,11 @@ HMENU MainWindow::BuildWarpMenu() {
 
 HMENU MainWindow::BuildIdentityMenu() {
     HMENU m = CreatePopupMenu();
-    const bool mac = Config::Instance().GetSettings().userAgentProfile == "macos-edge";
-    AppendMenuW(m, MF_STRING | (!mac ? MF_CHECKED : 0), IDM_UA_DEFAULT, L"默认（Microsoft Edge — Windows）");
+    const std::string& profile = Config::Instance().GetSettings().userAgentProfile;
+    const bool mac = profile == "macos-edge";
+    const bool chrome = profile == "chrome-windows";
+    AppendMenuW(m, MF_STRING | (!mac && !chrome ? MF_CHECKED : 0), IDM_UA_DEFAULT, L"默认（Microsoft Edge — Windows）");
+    AppendMenuW(m, MF_STRING | (chrome ? MF_CHECKED : 0), IDM_UA_CHROME_WIN, L"Google Chrome — Windows");
     AppendMenuW(m, MF_STRING | (mac ? MF_CHECKED : 0), IDM_UA_MACOS_EDGE, L"Microsoft Edge — macOS");
     AppendMenuW(m, MF_SEPARATOR, 0, nullptr);
     AppendMenuW(m, MF_STRING, IDM_UA_SELFTEST, L"检查当前浏览器UA标识…");
@@ -264,7 +267,7 @@ void MainWindow::ShowMainMenu() {
         : warpState == WarpManager::State::Off ? L"直接连接" : L"未连接";
     const wchar_t* lineName = warpState == WarpManager::State::Off ? L"" : WarpManager::Instance().LineMode() ? L"我的线路 · " : L"WARP · ";
     AppendSubmenu(m, BuildWarpMenu(), std::wstring(L"网络线路\t") + lineName + warpLabel, Icon::Shield);
-    AppendSubmenu(m, BuildIdentityMenu(), std::wstring(L"浏览器UA标识\t") + (settings.userAgentProfile == "macos-edge" ? L"macOS" : L"默认"), Icon::Monitor);
+    AppendSubmenu(m, BuildIdentityMenu(), std::wstring(L"浏览器UA标识\t") + (settings.userAgentProfile == "macos-edge" ? L"macOS" : settings.userAgentProfile == "chrome-windows" ? L"Chrome" : L"默认"), Icon::Monitor);
     const int minutes = settings.tabSuspendMinutes;
     AppendSubmenu(m, BuildPowerMenu(), std::wstring(L"节能\t") + (minutes > 0 ? L"后台标签自动挂起" : L"关闭"), Icon::Bolt);
     AppendMenuW(m, MF_SEPARATOR, 0, nullptr);
@@ -481,8 +484,9 @@ bool MainWindow::HandleMenuCommand(WORD id) {
         ShowToast(L"重新启动 UltraLightBrowser 后生效");
         return true;
     case IDM_UA_DEFAULT:
+    case IDM_UA_CHROME_WIN:
     case IDM_UA_MACOS_EDGE: {
-        const std::string profile = id == IDM_UA_MACOS_EDGE ? "macos-edge" : "default";
+        const std::string profile = id == IDM_UA_MACOS_EDGE ? "macos-edge" : id == IDM_UA_CHROME_WIN ? "chrome-windows" : "default";
         if (settings.userAgentProfile == profile) return true;
         HRESULT hr = S_OK;
         for (auto& t : m_tabs) {

@@ -65,7 +65,7 @@ void Config::Load() {
             }
             if (s.contains("userAgentProfile") && s["userAgentProfile"].is_string()) {
                 const auto profile = s["userAgentProfile"].get<std::string>();
-                m_settings.userAgentProfile = profile == "macos-edge" ? profile : "default";
+                m_settings.userAgentProfile = (profile == "macos-edge" || profile == "chrome-windows") ? profile : "default";
             }
             if (s.contains("macPlatformVersion") && s["macPlatformVersion"].is_string()) {
                 const auto v = s["macPlatformVersion"].get<std::string>();
