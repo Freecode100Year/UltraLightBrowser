@@ -103,21 +103,26 @@ func (t *Tunnel) Resolve(ctx context.Context, host string) ([]net.IP, error) {
 	if n == nil {
 		return nil, fmt.Errorf("tunnel down")
 	}
-	ctx, cancel := context.WithTimeout(ctx, 8*time.Second)
-	defer cancel()
-	names, err := n.LookupContextHost(ctx, host)
-	if err != nil {
-		return nil, err
-	}
-	var ips []net.IP
-	for _, s := range names {
-		if ip := net.ParseIP(s); ip != nil {
-			ips = append(ips, ip)
+	return tunnelDNS.Lookup(n, host, func() ([]net.IP, error) {
+		ctx, cancel := context.WithTimeout(ctx, 8*time.Second)
+		defer cancel()
+		names, err := n.LookupContextHost(ctx, host)
+		if err != nil {
+			return nil, err
 		}
-	}
-	sort.SliceStable(ips, func(i, j int) bool { return ips[i].To4() == nil && ips[j].To4() != nil })
-	return ips, nil
+		var ips []net.IP
+		for _, s := range names {
+			if ip := net.ParseIP(s); ip != nil {
+				ips = append(ips, ip)
+			}
+		}
+		sort.SliceStable(ips, func(i, j int) bool { return ips[i].To4() == nil && ips[j].To4() != nil })
+		return ips, nil
+	})
 }
+
+// tunnelDNS caches the lookups made inside the tunnel.
+var tunnelDNS = newDNSCache()
 
 func (t *Tunnel) Run(statePath string) {
 	acct, err := loadAccount(statePath)
