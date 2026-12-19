@@ -9,7 +9,7 @@
 </p>
 
 <p align="center">
-  <a href="https://dl.freedom8964.com/"><img src="https://img.shields.io/badge/下载-v2.12.0-blue" alt="下载"></a>
+  <a href="https://dl.freedom8964.com/"><img src="https://img.shields.io/badge/下载-v2.12.1-blue" alt="下载"></a>
   <a href="https://github.com/Freecode100Year/UltraLightBrowser"><img src="https://img.shields.io/badge/源码-GitHub-181717?logo=github" alt="GitHub"></a>
   <a href="https://gitlab.com/sj9292008133/UltraLightBrowser"><img src="https://img.shields.io/badge/源码-GitLab-fc6d26?logo=gitlab" alt="GitLab"></a>
   <img src="https://img.shields.io/badge/Windows-10%20%7C%2011%20x64-0078d4?logo=windows" alt="Windows">
@@ -101,7 +101,7 @@ UltraLightBrowser 把这些问题放在一个浏览器里解决：**不用安装
 需要 Windows 10/11 x64 和 [WebView2 Runtime](https://developer.microsoft.com/microsoft-edge/webview2/)（Windows 11 已自带）。下载后建议校验：
 
 ```powershell
-Get-FileHash .\UltraLightBrowser-v2.12.0-Windows-x64.exe -Algorithm SHA256   # 与 SHA256SUMS.txt 对比
+Get-FileHash .\UltraLightBrowser-v2.12.1-Windows-x64.exe -Algorithm SHA256   # 与 SHA256SUMS.txt 对比
 ```
 
 Windows 版在 GitHub 的 Windows 虚拟机上用 Visual Studio 编译，C 运行库静态链接，不用另装 VC++ 运行库。
@@ -530,6 +530,7 @@ tests/                       单元测试、页面资源检查、Windows 界面�
 
 ## 最近更新
 
+- **v2.12.1**（修复）：导入线路时出现「某条链接：无法检查」。原因是浏览器和检查程序对“什么算一行”的判断不一致：粘贴内容里如果有只含全角空格、不换行空格的行，检查程序会丢掉它而浏览器保留，之后每条链接的检查结果都错位一行，最后一条就没有结果。现在两边的切分规则完全一致（只裁剪普通空格和制表符，只丢空行），并加了测试。检查程序确实没有返回结果时，提示也改成了能看懂的原因。
 - **v2.12.0**：
   - 浏览器UA标识新增「Google Chrome — Windows」：UA 去掉 Edge 的 `Edg/` 标记，客户端提示（Sec-CH-UA）里的品牌改为 Google Chrome，系统版本、架构仍用本机真实值；iframe、Worker 同样生效，和 macOS 方案一样可随时在菜单里切换。（只有 macOS 方案会改滚动条和 GPU/平台指纹；Chrome 方案不动这些。）
   - 「我的线路」新增 SOCKS5：`socks5://[用户:密码@]主机:端口`，也认 v2rayN 的 `socks://base64(用户:密码)@主机:端口`；SOCKS5 本身不加密，需要加密就在链接后加 `?security=tls`。仍然拒绝跳过证书验证的链接。Windows/Linux/Android 的线路列表都会把它显示为 SOCKS5。

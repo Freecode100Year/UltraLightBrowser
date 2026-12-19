@@ -674,7 +674,7 @@ void MainWindow::HandlePageMessage(ICoreWebView2* source, const std::wstring& ra
                     const auto it = probe.find(i);
                     if (it != probe.end() && it->second == "ok") good.push_back(links[i]);
                     else invalid.push_back({{"name", LineStore::NameOf(links[i])},
-                                            {"reason", it == probe.end() ? "无法检查" : it->second.substr(it->second.find(' ') + 1)}});
+                                            {"reason", it == probe.end() ? "检查程序没有返回结果（可能超时或被安全软件拦截），请重试" : it->second.substr(it->second.find(' ') + 1)}});
                 }
                 std::lock_guard<std::mutex> lock(g_linesMutex);
                 LineStore store = WarpManager::LoadStore();
