@@ -129,7 +129,7 @@ private:
     void OnControllerCreated(ICoreWebView2Controller* controller);
     // macOS Edge identity (UA, Client Hints, navigator.platform, GPU strings, workers)
     void CaptureUaMetadata(std::function<void(const std::string&)> done);
-    void EnableMacSpoof(const std::string& capturedJson);
+    void EnableMacSpoof(const std::string& capturedJson, const std::string& profile);
     void DisableMacSpoof();
     void UpdateHoverPrefetch();
     void FinishProbe(const std::string& result);
@@ -161,7 +161,8 @@ private:
     bool m_audioReloadPending = false;
     std::wstring m_audioScriptId;
     std::wstring m_defaultUserAgent;
-    bool m_macSpoofActive = false;
+    bool m_macSpoofActive = false;     // a user-agent override (macOS or Chrome) is in place
+    std::string m_spoofProfile;        // which one: macos-edge / chrome-windows
     bool m_spoofStarting = false;
     std::wstring m_pendingNavigation;
     std::string m_macOverrideParams;

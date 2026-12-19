@@ -234,6 +234,7 @@ final class Lines {
             case "hysteria2": case "hy2": return "Hysteria2";
             case "tuic": return "TUIC";
             case "wireguard": return "WireGuard";
+            case "socks": case "socks5": case "socks5h": return "SOCKS5";
             default: return s;
         }
     }

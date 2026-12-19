@@ -19,7 +19,7 @@ inline bool IsDefaultHomeUrl(const std::wstring& url) { return url == kDefaultHo
 
 struct AppSettings {
     std::wstring startUrl = kDefaultHomeUrl;
-    std::string userAgentProfile = "default"; // default / macos-edge
+    std::string userAgentProfile = "default"; // default / macos-edge / chrome-windows
     std::string macPlatformVersion = kDefaultMacPlatformVersion; // Sec-CH-UA-Platform-Version in macOS mode
     bool hardwareAcceleration = true;
     bool videoEnhancement = true;               // GPU video super resolution and RTX Video HDR

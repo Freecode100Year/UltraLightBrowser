@@ -47,6 +47,7 @@ enum AppCommandID : WORD {
     IDM_UA_MACOS_EDGE       = 2061,
     IDM_UA_SELFTEST         = 2062,
     IDM_ABOUT               = 2063,
+    IDM_UA_CHROME_WIN       = 2064,
 
     // Browser
     IDM_NEW_TAB             = 2200,

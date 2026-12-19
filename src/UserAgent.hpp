@@ -4,8 +4,18 @@
 #include <utility>
 #include <vector>
 namespace UltraLight {
+
+inline bool IsSpoofProfile(const std::string& profile) { return profile == "macos-edge" || profile == "chrome-windows"; }
 // Preserve the installed runtime's browser versions; only replace OS identity.
 inline std::wstring BuildUserAgent(const std::wstring& original, const std::string& profile) {
+    if (profile == "chrome-windows") {
+        // Same Windows identity, but as Google Chrome: drop the trailing " Edg/<version>" token.
+        if (original.find(L"Chrome/") == std::wstring::npos) return {};
+        const auto edg = original.find(L" Edg/");
+        if (edg == std::wstring::npos) return original;
+        auto end = original.find(L' ', edg + 1);
+        return original.substr(0, edg) + (end == std::wstring::npos ? std::wstring() : original.substr(end));
+    }
     if (profile != "macos-edge") return original;
     const auto start = original.find(L'(');
     const auto end = original.find(L')', start);

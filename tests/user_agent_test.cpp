@@ -15,6 +15,14 @@ int main() {
  assert(UltraLight::BuildUserAgent(original,"invalid")==original);
  assert(UltraLight::BuildUserAgent(L"broken","macos-edge").empty());
  assert(UltraLight::BuildUserAgent(L"Mozilla/5.0 (Windows NT 10.0","macos-edge").empty());
+
+ const auto chrome=UltraLight::BuildUserAgent(original,"chrome-windows");
+ assert(chrome==L"Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/130.0.0.0 Safari/537.36");
+ assert(UltraLight::BuildUserAgent(original+L" Extra/1","chrome-windows").find(L"Edg")==std::wstring::npos);
+ assert(UltraLight::BuildUserAgent(original+L" Extra/1","chrome-windows").find(L"Extra/1")!=std::wstring::npos);
+ assert(UltraLight::BuildUserAgent(L"Mozilla/5.0 (Windows NT 10.0; Win64; x64) Chrome/130.0.0.0 Safari/537.36","chrome-windows").find(L"Chrome/130")!=std::wstring::npos);
+ assert(UltraLight::BuildUserAgent(L"broken","chrome-windows").empty());
+ assert(UltraLight::IsSpoofProfile("macos-edge") && UltraLight::IsSpoofProfile("chrome-windows") && !UltraLight::IsSpoofProfile("default"));
  assert(UltraLight::UserAgentToken(original,L"Edg")=="130.0.2849.68");
  assert(UltraLight::UserAgentToken(original,L"Chrome")=="130.0.0.0");
  assert(UltraLight::UserAgentToken(original,L"Firefox").empty());
