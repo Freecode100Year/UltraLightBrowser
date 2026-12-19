@@ -206,7 +206,7 @@ func parseSocks(link string) (*serial.TypedMessage, *internet.StreamConfig, stri
 	if user != "" {
 		server.User = &protocol.User{Account: serial.ToTypedMessage(&socks.Account{Username: user, Password: pass})}
 	}
-	out := &socks.ClientConfig{Server: []*protocol.ServerEndpoint{server}}
+	out := &socks.ClientConfig{Server: server}
 	return serial.ToTypedMessage(out), stream, host, port, nil
 }
 
