@@ -154,7 +154,7 @@ curl -fsSL https://raw.githubusercontent.com/Freecode100Year/UltraLightBrowser/m
 **直接用内置公共线路：** 在“网络线路”中选“我的线路”，重新启动即可，不用导入任何东西。
 
 - 公共线路**只能经 IPv6 连接**，你的网络必须有 IPv6（可在 [test-ipv6.com](https://test-ipv6.com/) 检查）。
-- **入口地址每 3 天自动更换**（v2.6.0）：服务器每 3 天换一个 IPv6 入口地址，浏览器按同一规则算出新地址，不查 DNS、不用更新程序，单个地址被封也不影响下一个周期。浏览器同时测试本周期、上一周期的地址和原来的固定地址，用排在最前面的可用地址（启动最多多等约 15 秒）。
+- **入口地址每天自动更换**（v2.6.0 起每 3 天，v2.13.0 起每天）：服务器每天换一个 IPv6 入口地址，浏览器按同一规则算出新地址，不查 DNS、不用更新程序，单个地址被封也不影响第二天。浏览器同时测试今天、昨天的地址、旧的 3 天地址和原来的固定地址，用排在最前面的可用地址（启动最多多等约 15 秒）。服务器同时保留旧的 3 天地址，没升级的旧版照样能连。
 - 出口经 Cloudflare WARP，网站看不到服务器的真实地址。
 - 服务器不记录访问日志，不允许 BT 下载和发送邮件。
 
@@ -171,13 +171,13 @@ curl -fsSL https://raw.githubusercontent.com/Freecode100Year/UltraLightBrowser/m
 - 选好后在“网络线路”中选“我的线路”并重新启动。
 - 线路和订阅地址加密保存在本机：Windows 版用 DPAPI 加密到 `warp\lines.dat`，只有当前 Windows 账户能解密（旧版本导入的那条链接会自动迁移过来）；Linux 版用 ChaCha20-Poly1305 加密到 `~/.local/share/ultralight/lines.dat`，密钥文件 `lines.key` 权限为 `0600`。
 - 网页和域名解析全部由服务器完成，WebRTC 也只走线路。
-- **自己的服务器也想每 3 天换地址：** 服务器要有一个路由到本机的 IPv6 /64（例如 Hurricane Electric 隧道的 Routed /64），Xray 入站监听 `::`（所有地址）。在服务器上运行一次：
+- **自己的服务器也想每天换地址：** 服务器要有一个路由到本机的 IPv6 /64（例如 Hurricane Electric 隧道的 Routed /64），Xray 入站监听 `::`（所有地址）。在服务器上运行一次：
 
   ```bash
   sudo bash server/ulb-line-ipv6.sh install --uuid <链接里 @ 前面的 UUID> --prefix <你的/64，如 2001:db8:1:2::/64>
   ```
 
-  然后在导入的链接末尾加上 `&rotate6=<同一个 /64>`。脚本每小时检查一次，把上一周期、本周期、下一周期的地址加到网卡上，过期的自动删除，原来的地址不动；`status` 查看当前地址，`uninstall` 卸载。
+  然后在导入的链接末尾加上 `&rotate6=<同一个 /64>`。脚本每小时检查一次，把昨天、今天、明天的地址（以及旧版浏览器用的 3 天地址）加到网卡上，过期的自动删除，原来的地址不动；`status` 查看当前地址，`uninstall` 卸载。以前装过旧脚本的服务器，用新脚本覆盖 `/usr/local/sbin/ulb-line-ipv6` 即可，配置不用改；等用户都升级后，可在 `/etc/ulb-line-ipv6.conf` 里加一行 `LEGACY=0` 关掉旧的 3 天地址。
 - **Xray 只能监听固定地址时**（例如同一端口上还有别的线路）：安装时加 `--dnat-to <线路原来的固定地址>`。脚本用一张独立的 nftables 表 `ulb_line`，把发往三个周期地址的连接转给固定地址，不改 Xray 配置、不重启 Xray，也不动其他防火墙规则；整段 /64 已路由到本机时不再往网卡加地址。内置公共线路的服务器就是这样配置的。
 
 **连不上时看原因：** “网络线路”菜单的状态行会写明原因：
@@ -518,7 +518,7 @@ rust/
 └── ulb-ffi/                 Rust 静态库（C ABI）：把 adblock 和 ulb-core 的共享逻辑链接进 Windows 版
 warp/                        网络组件（Go）：WARP 注册与 3 天换号、WireGuard 隧道、IP 优选、线路（Xray，links.go 解析分享链接，quic_line.go Hysteria2，wireguard_profile.go WireGuard 配置）、自动选择与入口地址轮换（rotate.go）、测速与订阅（modes.go）、安卓 DNS 与证书（dns.go）、本机 SOCKS5
 android/                     安卓版（Java）：WebView 经 ProxyController 走网络组件、仿 Safari 界面、线路管理、用户脚本
-server/ulb-line-ipv6.sh      线路服务器脚本：每 3 天更换入口 IPv6 地址（systemd 定时器）
+server/ulb-line-ipv6.sh      线路服务器脚本：每天更换入口 IPv6 地址（systemd 定时器）
 ui/                          内置页面（起始页、历史、书签、设置、总览、边栏、阅读器），Windows 与 Linux 共用
 ui/vendor/                   Mozilla Readability（Apache-2.0）
 install.sh                   Linux（Omarchy / Arch）一键安装脚本
@@ -530,6 +530,7 @@ tests/                       单元测试、页面资源检查、Windows 界面�
 
 ## 最近更新
 
+- **v2.13.0**：内置公共线路的入口 IPv6 地址从每 3 天换一次改为每天换一次，单个地址被封锁的影响更小。线路服务器已更新，同时保留旧的 3 天地址，没升级的旧版继续可用；新版也会尝试旧的 3 天地址，连自己架设、还没更新脚本的服务器也不受影响。今天的新地址、旧的 3 天地址和固定地址都已实测连通。WARP 出口 IP 仍然 3 天换一次。
 - **v2.12.1**（修复）：导入线路时出现「某条链接：无法检查」。原因是浏览器和检查程序对“什么算一行”的判断不一致：粘贴内容里如果有只含全角空格、不换行空格的行，检查程序会丢掉它而浏览器保留，之后每条链接的检查结果都错位一行，最后一条就没有结果。现在两边的切分规则完全一致（只裁剪普通空格和制表符，只丢空行），并加了测试。检查程序确实没有返回结果时，提示也改成了能看懂的原因。
 - **v2.12.0**：
   - 浏览器UA标识新增「Google Chrome — Windows」：UA 去掉 Edge 的 `Edg/` 标记，客户端提示（Sec-CH-UA）里的品牌改为 Google Chrome，系统版本、架构仍用本机真实值；iframe、Worker 同样生效，和 macOS 方案一样可随时在菜单里切换。（只有 macOS 方案会改滚动条和 GPU/平台指纹；Chrome 方案不动这些。）

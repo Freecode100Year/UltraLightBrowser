@@ -1,23 +1,27 @@
 #!/usr/bin/env bash
-# UltraLightBrowser 线路服务器：每 3 天自动更换一个入口 IPv6 地址
-# Line server: answer on a new IPv6 address every 3 days.
+# UltraLightBrowser 线路服务器：每天自动更换一个入口 IPv6 地址
+# Line server: answer on a new IPv6 address every day.
 #
 # 浏览器和服务器用同一个规则算地址（不需要 DNS、不用通知浏览器）：
-#   周期 = Unix 秒数 / 259200（3 天）
-#   后缀 = SHA-256("ulb-line-v1|" + 线路UUID + "|" + 周期) 的前 8 字节
+#   周期 = Unix 秒数 / 86400（1 天）
+#   后缀 = SHA-256("ulb-line-v2|" + 线路UUID + "|" + 周期) 的前 8 字节
 #   地址 = 你的 /64 前缀 + 后缀
-# 与 warp/rotate.go 完全一致。浏览器依次尝试本周期、上一周期的地址，最后才用链接里的固定地址。
+# 与 warp/rotate.go 完全一致。浏览器依次尝试今天、昨天的地址，再试旧的 3 天地址，最后才用链接里的固定地址。
+#
+# v2.13 以前的浏览器每 3 天换一次（周期 = Unix 秒数 / 259200，标签 "ulb-line-v1"）。
+# 为了让没升级的浏览器照样能连，脚本默认同时提供旧的 3 天地址；
+# 等大家都升级后，可以在 /etc/ulb-line-ipv6.conf 里写 LEGACY=0 关掉。
 #
 # 用法 Usage（需要 root）：
 #   sudo bash ulb-line-ipv6.sh install --uuid <线路UUID> --prefix 2001:db8:1:2::/64 [--dev he-ipv6] [--port 443] [--dnat-to <固定地址>]
 #   sudo bash ulb-line-ipv6.sh status
 #   sudo bash ulb-line-ipv6.sh apply        （定时器每小时自动运行这一步）
 #   sudo bash ulb-line-ipv6.sh uninstall
-#   bash ulb-line-ipv6.sh show --uuid <UUID> --prefix <前缀/64> [--period N]   只计算地址，不改系统
+#   bash ulb-line-ipv6.sh show --uuid <UUID> --prefix <前缀/64> [--period N] [--legacy]   只计算地址，不改系统
 #
 # 要求：服务器有一个路由到本机的 IPv6 /64（例如 Hurricane Electric 隧道的 Routed /64）。
 # 两种方式让 Xray 收到发往新地址的连接：
-#   1. Xray 入站监听 [::]（所有地址）：脚本把三个周期的地址加到网卡上即可。
+#   1. Xray 入站监听 [::]（所有地址）：脚本把前后三天（和旧规则前后三个周期）的地址加到网卡上即可。
 #   2. --dnat-to <线路原来的固定地址>：Xray 只监听那个固定地址（例如同一端口上还有别的线路）时用。
 #      脚本用独立的 nftables 表 ulb_line，把发往三个周期地址的连接转到固定地址，不改 Xray、不重启 Xray，
 #      也不动其他防火墙规则。整段 /64 已经路由到本机（ip -6 route show table local 里有 local <前缀>）时不再加地址。
@@ -27,12 +31,13 @@ CONF=/etc/ulb-line-ipv6.conf
 STATE=/var/lib/ulb-line-ipv6/managed
 UNIT=ulb-line-ipv6
 SELF=/usr/local/sbin/ulb-line-ipv6
-PERIOD_SECONDS=259200
+PERIOD_SECONDS=86400
+LEGACY_PERIOD_SECONDS=259200
 
 die() { echo "错误 Error: $*" >&2; exit 1; }
 info() { echo "==> $*"; }
 
-UUID="" PREFIX="" DEV="" PORT=443 PERIOD="" DNAT_TO=""
+UUID="" PREFIX="" DEV="" PORT=443 PERIOD="" DNAT_TO="" LEGACY=1 SHOW_LEGACY=0
 parse_args() {
 	while [ $# -gt 0 ]; do
 		case "$1" in
@@ -42,6 +47,7 @@ parse_args() {
 		--port) PORT=$2; shift 2 ;;
 		--period) PERIOD=$2; shift 2 ;;
 		--dnat-to) DNAT_TO=$2; shift 2 ;;
+		--legacy) SHOW_LEGACY=1; shift ;;
 		*) die "未知参数 unknown option: $1" ;;
 		esac
 	done
@@ -57,15 +63,27 @@ prefix_groups() {
 	printf '%x:%x:%x:%x' "0x$g1" "0x$g2" "0x$g3" "0x$g4"
 }
 
-# 某个周期的地址
+# 某个周期的地址：addr_for <周期> [标签]，标签默认 ulb-line-v2（每天）；ulb-line-v1 是旧的 3 天规则
 addr_for() {
-	local period=$1 h
-	h=$(printf 'ulb-line-v1|%s|%d' "$UUID" "$period" | sha256sum | cut -c1-16)
+	local period=$1 tag=${2:-ulb-line-v2} h
+	h=$(printf '%s|%s|%d' "$tag" "$UUID" "$period" | sha256sum | cut -c1-16)
 	[ "$h" != 0000000000000000 ] || h=0000000000000001
 	printf '%s:%x:%x:%x:%x\n' "$(prefix_groups)" "0x${h:0:4}" "0x${h:4:4}" "0x${h:8:4}" "0x${h:12:4}"
 }
 
 now_period() { echo $(($(date +%s) / PERIOD_SECONDS)); }
+now_legacy_period() { echo $(($(date +%s) / LEGACY_PERIOD_SECONDS)); }
+
+# 现在应该应答的全部地址：前后三天；LEGACY 不是 0 时再加旧 3 天规则的前后三个周期
+wanted_addrs() {
+	local n m p
+	n=$(now_period)
+	for p in $((n - 1)) "$n" $((n + 1)); do addr_for "$p"; done
+	if [ "${LEGACY:-1}" != 0 ]; then
+		m=$(now_legacy_period)
+		for p in $((m - 1)) "$m" $((m + 1)); do addr_for "$p" ulb-line-v1; done
+	fi
+}
 
 load_conf() {
 	[ -r "$CONF" ] || die "还没有安装，请先运行 install"
@@ -133,8 +151,8 @@ apply() {
 	load_conf
 	local n want cur a
 	n=$(now_period)
-	# 上一周期、本周期、下一周期：容许双方时钟有偏差，也让换周期的那一刻不断线
-	want=$(for p in $((n - 1)) "$n" $((n + 1)); do addr_for "$p"; done)
+	# 昨天、今天、明天（和旧规则的上一、本、下一周期）：容许双方时钟有偏差，也让换周期的那一刻不断线
+	want=$(wanted_addrs)
 	mkdir -p "$(dirname "$STATE")"
 	touch "$STATE"
 	if [ -n "${DNAT_TO:-}" ] && prefix_is_local; then
@@ -162,8 +180,13 @@ status() {
 	local n
 	n=$(now_period)
 	echo "网卡 dev: $DEV   前缀 prefix: $PREFIX   端口 port: $PORT${DNAT_TO:+   转发到 dnat-to: [$DNAT_TO]:$PORT}"
-	echo "本周期 current ($n):  $(addr_for "$n")"
-	echo "下周期 next ($((n + 1))): $(addr_for $((n + 1)))  （$(date -d @$(((n + 1) * PERIOD_SECONDS)) '+%F %T %Z') 起）"
+	echo "今天 today ($n):  $(addr_for "$n")"
+	echo "明天 tomorrow ($((n + 1))): $(addr_for $((n + 1)))  （$(date -d @$(((n + 1) * PERIOD_SECONDS)) '+%F %T %Z') 起）"
+	if [ "${LEGACY:-1}" != 0 ]; then
+		echo "旧版浏览器（3 天规则）legacy 3-day ($(now_legacy_period)): $(addr_for "$(now_legacy_period)" ulb-line-v1)"
+	else
+		echo "旧的 3 天地址已关闭 legacy 3-day addresses off (LEGACY=0)"
+	fi
 	echo "由本脚本管理的地址 managed:"
 	sed 's/^/  /' "$STATE" 2>/dev/null || echo "  （无）"
 	check_listen
@@ -187,7 +210,7 @@ install_all() {
 	printf 'UUID=%q\nPREFIX=%q\nDEV=%q\nPORT=%q\nDNAT_TO=%q\n' "$UUID" "$PREFIX" "$DEV" "$PORT" "$DNAT_TO" >"$CONF"
 	cat >/etc/systemd/system/$UNIT.service <<EOF
 [Unit]
-Description=UltraLightBrowser line: rotate the IPv6 entry address every 3 days
+Description=UltraLightBrowser line: rotate the IPv6 entry address every day
 After=network-online.target
 Wants=network-online.target
 
@@ -236,7 +259,7 @@ status) status ;;
 uninstall) uninstall_all ;;
 show)
 	[ -n "$UUID" ] && [ -n "$PREFIX" ] || die "show 需要 --uuid 和 --prefix"
-	addr_for "${PERIOD:-$(now_period)}"
+	if [ "$SHOW_LEGACY" = 1 ]; then addr_for "${PERIOD:-$(now_legacy_period)}" ulb-line-v1; else addr_for "${PERIOD:-$(now_period)}"; fi
 	;;
 *) sed -n '2,20p' "$0" ;;
 esac

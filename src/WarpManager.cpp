@@ -73,7 +73,7 @@ bool PortOpen(int port) {
     return open;
 }
 
-// The public line server answers on a new address in this /64 every 3 days; the
+// The public line server answers on a new address in this /64 every day; the
 // helper derives the address (warp/rotate.go, server/ulb-line-ipv6.sh) and falls
 // back to the fixed address in the link while the server has not switched.
 constexpr wchar_t kPublicLineRotate[] = L"2001:470:1f07:5f5::/64";

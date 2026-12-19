@@ -142,7 +142,7 @@ final class LinesDialog {
 
     private void render() {
         list.removeAllViews();
-        list.addView(row(Lines.PUBLIC, "内置公共线路", "需要 IPv6 网络 · 入口每 3 天更换", null));
+        list.addView(row(Lines.PUBLIC, "内置公共线路", "需要 IPv6 网络 · 入口每天更换", null));
         if (!lines.lines.isEmpty()) {
             list.addView(row(Lines.AUTO, "自动选择", "启动时测试前 " + Lines.AUTO_MAX + " 条，用最快的；断开时自动换", null));
         }

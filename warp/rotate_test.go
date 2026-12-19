@@ -11,17 +11,19 @@ import (
 // Do not put the built-in public line here: it is kept out of plain text on purpose.
 const testLink = "vless://00000000-1111-4222-8333-444444444444@[2001:db8:1:2::10]:443?encryption=none&flow=xtls-rprx-vision&security=reality&sni=www.example.com&fp=chrome&pbk=AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA&sid=01&type=tcp"
 
-// The server script computes the same address with
+// The server script computes the same addresses with
 //
-//	printf 'ulb-line-v1|%s|%d' "$UUID" "$PERIOD" | sha256sum | cut -c1-16
+//	printf 'ulb-line-v2|%s|%d' "$UUID" "$PERIOD" | sha256sum | cut -c1-16   (daily)
+//	printf 'ulb-line-v1|%s|%d' "$UUID" "$PERIOD" | sha256sum | cut -c1-16   (old 3-day)
 //
-// This vector was produced that way; if it changes, servers and browsers disagree.
+// These vectors were produced that way; if they change, servers and browsers disagree.
 func TestRotatedAddrMatchesServerScript(t *testing.T) {
 	p := netip.MustParsePrefix("2001:db8:1:2::/64")
-	got := rotatedAddr(p, "00000000-1111-4222-8333-444444444444", 6922)
-	want := netip.MustParseAddr("2001:db8:1:2:b7b:8019:b6d2:90a3")
-	if got != want {
-		t.Fatalf("got %s, want %s", got, want)
+	if got, want := rotatedAddr(p, "00000000-1111-4222-8333-444444444444", 20766), netip.MustParseAddr("2001:db8:1:2:1795:7679:50ac:d7eb"); got != want {
+		t.Fatalf("daily: got %s, want %s", got, want)
+	}
+	if got, want := legacyRotatedAddr(p, "00000000-1111-4222-8333-444444444444", 6922), netip.MustParseAddr("2001:db8:1:2:b7b:8019:b6d2:90a3"); got != want {
+		t.Fatalf("3-day: got %s, want %s", got, want)
 	}
 	// Upper-case UUIDs give the same address.
 	if a, b := rotatedAddr(p, "abcdef00-1111-4222-8333-444444444444", 6922), rotatedAddr(p, "ABCDEF00-1111-4222-8333-444444444444", 6922); a != b {
@@ -29,23 +31,34 @@ func TestRotatedAddrMatchesServerScript(t *testing.T) {
 	}
 }
 
-func TestRotatePeriodIsThreeDays(t *testing.T) {
-	start := time.Unix(6922*259200, 0)
-	if rotatePeriod(start) != 6922 || rotatePeriod(start.Add(-time.Second)) != 6921 || rotatePeriod(start.Add(RotatePeriod-time.Second)) != 6922 {
+func TestRotatePeriodIsOneDay(t *testing.T) {
+	start := time.Unix(20766*86400, 0)
+	if rotatePeriod(start) != 20766 || rotatePeriod(start.Add(-time.Second)) != 20765 || rotatePeriod(start.Add(RotatePeriod-time.Second)) != 20766 {
 		t.Fatal("period boundaries wrong")
+	}
+	if RotatePeriod != 24*time.Hour || LegacyRotatePeriod != 72*time.Hour {
+		t.Fatal("periods changed")
+	}
+	old := time.Unix(6922*259200, 0)
+	if legacyRotatePeriod(old) != 6922 || legacyRotatePeriod(old.Add(-time.Second)) != 6921 {
+		t.Fatal("legacy period boundaries wrong")
 	}
 }
 
 func TestLineCandidates(t *testing.T) {
-	now := time.Unix(6922*259200+100, 0)
+	now := time.Unix(6922*259200+100, 0) // daily period 20766, 3-day period 6922
 	c := lineCandidates(testLink, "2001:db8:1:2::/64", now)
-	if len(c) != 3 {
-		t.Fatalf("want 3 candidates, got %d: %v", len(c), c)
+	if len(c) != 5 {
+		t.Fatalf("want 5 candidates, got %d: %v", len(c), c)
 	}
-	if !strings.Contains(c[0], "@[2001:db8:1:2:b7b:8019:b6d2:90a3]:443?") {
-		t.Fatalf("first candidate is not this period's address: %s", c[0])
+	if !strings.Contains(c[0], "@[2001:db8:1:2:1795:7679:50ac:d7eb]:443?") {
+		t.Fatalf("first candidate is not today's address: %s", c[0])
 	}
-	if c[2] != testLink {
+	// Then yesterday's, then the old 3-day schedule (servers not yet updated).
+	if !strings.Contains(c[2], "@[2001:db8:1:2:b7b:8019:b6d2:90a3]:443?") {
+		t.Fatalf("third candidate is not the old 3-day address: %s", c[2])
+	}
+	if c[4] != testLink {
 		t.Fatalf("last candidate must be the link itself")
 	}
 	for _, l := range c {
@@ -56,7 +69,7 @@ func TestLineCandidates(t *testing.T) {
 			t.Fatalf("candidate lost parameters: %s", l)
 		}
 	}
-	// Next period: the new address comes first and the old one second.
+	// Next day: the new address comes first and today's second.
 	n := lineCandidates(testLink, "2001:db8:1:2::/64", now.Add(RotatePeriod))
 	if n[1] != c[0] || n[0] == c[0] {
 		t.Fatalf("rotation order wrong: %v", n)
@@ -76,7 +89,7 @@ func TestLinkWithRotate6StillParses(t *testing.T) {
 	if _, _, err := parseLink(l); err != nil {
 		t.Fatalf("rotate6 parameter breaks the link: %v", err)
 	}
-	if c := lineCandidates(l, "2001:db8:1:2::/64", time.Now()); len(c) != 3 {
-		t.Fatalf("want 3 candidates, got %v", c)
+	if c := lineCandidates(l, "2001:db8:1:2::/64", time.Now()); len(c) != 5 {
+		t.Fatalf("want 5 candidates, got %v", c)
 	}
 }

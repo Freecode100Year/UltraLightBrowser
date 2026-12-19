@@ -41,7 +41,7 @@ final class Lines {
     private long nextId = 1;
     private final File file;
 
-    // The public line server answers on a new IPv6 address in this /64 every 3 days
+    // The public line server answers on a new IPv6 address in this /64 every day
     // (warp/rotate.go, server/ulb-line-ipv6.sh).
     static final String PUBLIC_ROTATE = "2001:470:1f07:5f5::/64";
 

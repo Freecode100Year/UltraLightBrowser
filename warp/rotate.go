@@ -18,21 +18,40 @@ import (
 // RotatePeriod. Server and browser derive the same address from the line's UUID
 // and the period number, so nothing has to be looked up or published:
 //
-//	period  = unix seconds / 259200            (3 days)
-//	suffix  = first 8 bytes of SHA-256("ulb-line-v1|" + uuid + "|" + period)
+//	period  = unix seconds / 86400             (1 day)
+//	suffix  = first 8 bytes of SHA-256("ulb-line-v2|" + uuid + "|" + period)
 //	address = prefix (first 64 bits) + suffix
 //
-// server/ulb-line-ipv6.sh does the same on the server. The browser tries this
-// period's address, then the previous period's (clock skew, a server that has not
-// switched yet), then the address written in the link, so a server that does not
-// rotate keeps working.
-const RotatePeriod = 3 * 24 * time.Hour
+// Until v2.12 the period was 3 days (259200 s) with the tag "ulb-line-v1"; servers
+// that still run that schedule are tried too. The different tag keeps the two
+// schedules from ever producing the same address.
+//
+// server/ulb-line-ipv6.sh does the same on the server (and keeps answering the old
+// 3-day addresses for browsers that have not been updated). The browser tries
+// today's address, then yesterday's (clock skew, a server that has not switched
+// yet), then the old 3-day addresses, then the address written in the link, so a
+// server that does not rotate keeps working.
+const RotatePeriod = 24 * time.Hour
+
+// LegacyRotatePeriod is the 3-day schedule of browsers before v2.13.
+const LegacyRotatePeriod = 3 * 24 * time.Hour
 
 func rotatePeriod(t time.Time) int64 { return t.Unix() / int64(RotatePeriod/time.Second) }
 
-// rotatedAddr is the line address for one period.
+func legacyRotatePeriod(t time.Time) int64 { return t.Unix() / int64(LegacyRotatePeriod/time.Second) }
+
+// rotatedAddr is the line address for one day.
 func rotatedAddr(prefix netip.Prefix, uuid string, period int64) netip.Addr {
-	sum := sha256.Sum256([]byte(fmt.Sprintf("ulb-line-v1|%s|%d", strings.ToLower(uuid), period)))
+	return addrFor(prefix, "ulb-line-v2", uuid, period)
+}
+
+// legacyRotatedAddr is the line address for one 3-day period of the old schedule.
+func legacyRotatedAddr(prefix netip.Prefix, uuid string, period int64) netip.Addr {
+	return addrFor(prefix, "ulb-line-v1", uuid, period)
+}
+
+func addrFor(prefix netip.Prefix, tag, uuid string, period int64) netip.Addr {
+	sum := sha256.Sum256([]byte(fmt.Sprintf("%s|%s|%d", tag, strings.ToLower(uuid), period)))
 	b := prefix.Masked().Addr().As16()
 	copy(b[8:], sum[:8])
 	if binary.BigEndian.Uint64(b[8:]) == 0 {
@@ -52,7 +71,7 @@ func lineCandidates(link, prefix string, now time.Time) []string {
 	if err != nil || u.User == nil || u.Port() == "" {
 		return []string{link}
 	}
-	n := rotatePeriod(now)
+	n, m := rotatePeriod(now), legacyRotatePeriod(now)
 	var out []string
 	seen := map[string]bool{}
 	add := func(l string) {
@@ -61,11 +80,16 @@ func lineCandidates(link, prefix string, now time.Time) []string {
 			out = append(out, l)
 		}
 	}
-	for _, period := range []int64{n, n - 1} {
+	at := func(a netip.Addr) string {
 		v := *u
-		v.Host = net.JoinHostPort(rotatedAddr(p, u.User.Username(), period).String(), u.Port())
-		add(v.String())
+		v.Host = net.JoinHostPort(a.String(), u.Port())
+		return v.String()
 	}
+	uuid := u.User.Username()
+	add(at(rotatedAddr(p, uuid, n)))
+	add(at(rotatedAddr(p, uuid, n-1)))
+	add(at(legacyRotatedAddr(p, uuid, m)))
+	add(at(legacyRotatedAddr(p, uuid, m-1)))
 	add(link)
 	return out
 }
