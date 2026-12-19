@@ -26,7 +26,7 @@ import (
 const maxProbe = 64
 
 func runProbe(parseOnly bool) {
-	links := splitLinks(os.Getenv("ULB_PROBE"))
+	links := splitProbeLines(os.Getenv("ULB_PROBE"))
 	os.Unsetenv("ULB_PROBE")
 	if len(links) > maxProbe {
 		links = links[:maxProbe]
@@ -71,6 +71,21 @@ func probeLink(link string) (int64, error) {
 		return 0, err
 	}
 	return time.Since(start).Milliseconds(), nil
+}
+
+// splitProbeLines splits the text exactly like the browser does before it sends it (SplitLines in
+// MainWindowPages.cpp): only ASCII spaces and tabs are trimmed and only empty lines are dropped. The
+// answer for each link is reported by its position, so both sides must agree on what a line is; a line
+// holding only an ideographic space (U+3000) or a no-break space used to be dropped here but kept there,
+// which shifted every later link by one and left the last one "无法检查".
+func splitProbeLines(s string) []string {
+	var out []string
+	for _, l := range strings.Split(strings.ReplaceAll(s, "\r\n", "\n"), "\n") {
+		if l = strings.Trim(l, " \t\r"); l != "" {
+			out = append(out, l)
+		}
+	}
+	return out
 }
 
 // splitLinks returns the non-empty lines of s, without surrounding spaces.
