@@ -785,7 +785,7 @@ void MainWindow::HandlePageMessage(ICoreWebView2* source, const std::wstring& ra
                 settings.startUrl = home;
             } else if (key == "uiOpacity") {
                 if (!value.is_number_integer()) throw std::runtime_error("invalid value");
-                settings.uiOpacity = std::clamp(value.get<int>(), 15, 95);
+                settings.uiOpacity = std::clamp(value.get<int>(), 15, 100);
                 ApplyWindowOpacity();
             } else if (key == "tabSuspendMinutes") {
                 if (!value.is_number_integer()) throw std::runtime_error("invalid value");
