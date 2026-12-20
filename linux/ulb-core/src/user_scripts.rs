@@ -311,6 +311,10 @@ impl UserScriptStore {
         &self.scripts
     }
 
+    pub fn app_version(&self) -> &str {
+        &self.app_version
+    }
+
     fn next_id(&self) -> String {
         for n in 1.. {
             let id = format!("u{n}");

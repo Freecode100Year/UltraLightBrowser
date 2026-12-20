@@ -1,4 +1,4 @@
-use crate::ffi::{cef_release, read_cef_str, sys, take_userfree_str, CefObject, CefStr};
+use crate::ffi::{cef_add_ref, cef_release, read_cef_str, sys, take_userfree_str, CefObject, CefStr};
 use crate::scheme::make_static_resource_handler;
 use crate::stealth_headers::{macos_edge_request_headers, map_cef_resource_type};
 use gtk4::cairo::{Format, ImageSurface};
@@ -48,6 +48,63 @@ pub enum BrowserEvent {
     },
     OpenPopup(String),
     BlockedResource,
+    /// A page called `alert()`, `confirm()` or `prompt()`; show it and answer through `reply`.
+    JsDialog {
+        kind: JsDialogKind,
+        origin: String,
+        message: String,
+        default_text: String,
+        reply: JsDialogReply,
+    },
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum JsDialogKind {
+    Alert,
+    Confirm,
+    Prompt,
+}
+
+struct JsDialogCallback(Mutex<Option<usize>>);
+
+impl JsDialogCallback {
+    fn finish(&self, ok: bool, input: &str) {
+        let Some(raw) = self.0.lock().unwrap().take() else {
+            return;
+        };
+        let cb = raw as *mut sys::cef_jsdialog_callback_t;
+        let text = CefStr::from_str(input);
+        unsafe {
+            if let Some(cont) = (*cb).cont {
+                cont(cb, c_int::from(ok), text.as_ptr());
+            }
+            cef_release(cb);
+        }
+    }
+}
+
+impl Drop for JsDialogCallback {
+    fn drop(&mut self) {
+        // Never answered (tab closed, dialog not shown): the page sees "cancel".
+        self.finish(false, "");
+    }
+}
+
+/// Answers one page dialog. Clones share it; only the first answer counts, and dropping every
+/// clone unanswered cancels the dialog so the page never stays blocked.
+#[derive(Clone)]
+pub struct JsDialogReply(Arc<JsDialogCallback>);
+
+impl JsDialogReply {
+    pub fn answer(&self, ok: bool, input: &str) {
+        self.0.finish(ok, input);
+    }
+}
+
+impl std::fmt::Debug for JsDialogReply {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("JsDialogReply")
+    }
 }
 
 struct FrameBuffer {
@@ -759,6 +816,7 @@ fn create_client(state: Arc<ClientState>) -> *mut sys::cef_client_t {
             c.get_request_handler = Some(client_get_request);
             c.get_audio_handler = Some(client_get_audio);
             c.get_find_handler = Some(client_get_find);
+            c.get_jsdialog_handler = Some(client_get_jsdialog);
         },
         state,
     )
@@ -847,6 +905,53 @@ unsafe extern "C" fn client_get_find(self_: *mut sys::cef_client_t) -> *mut sys:
         },
         st,
     )
+}
+
+unsafe extern "C" fn client_get_jsdialog(self_: *mut sys::cef_client_t) -> *mut sys::cef_jsdialog_handler_t {
+    let st: &Arc<ClientState> = CefObject::state_from(self_);
+    let st = Arc::clone(st);
+    CefObject::new(
+        |h: &mut sys::cef_jsdialog_handler_t| {
+            h.on_jsdialog = Some(jsdialog_on_dialog);
+        },
+        st,
+    )
+}
+
+/// Windowless CEF has no dialog UI of its own (it answers "cancel" at once), so page dialogs
+/// go to the GTK window as `BrowserEvent::JsDialog`.
+unsafe extern "C" fn jsdialog_on_dialog(
+    self_: *mut sys::cef_jsdialog_handler_t,
+    _browser: *mut sys::cef_browser_t,
+    origin_url: *const sys::cef_string_t,
+    dialog_type: sys::cef_jsdialog_type_t,
+    message_text: *const sys::cef_string_t,
+    default_prompt_text: *const sys::cef_string_t,
+    callback: *mut sys::cef_jsdialog_callback_t,
+    suppress_message: *mut c_int,
+) -> c_int {
+    if !suppress_message.is_null() {
+        *suppress_message = 0;
+    }
+    if callback.is_null() {
+        return 0;
+    }
+    let kind = match dialog_type {
+        sys::cef_jsdialog_type_t_JSDIALOGTYPE_CONFIRM => JsDialogKind::Confirm,
+        sys::cef_jsdialog_type_t_JSDIALOGTYPE_PROMPT => JsDialogKind::Prompt,
+        _ => JsDialogKind::Alert,
+    };
+    cef_add_ref(callback);
+    let reply = JsDialogReply(Arc::new(JsDialogCallback(Mutex::new(Some(callback as usize)))));
+    let st: &Arc<ClientState> = CefObject::state_from(self_);
+    st.events.lock().unwrap().push(BrowserEvent::JsDialog {
+        kind,
+        origin: read_cef_str(origin_url),
+        message: read_cef_str(message_text),
+        default_text: read_cef_str(default_prompt_text),
+        reply,
+    });
+    1
 }
 
 unsafe extern "C" fn render_get_view_rect(

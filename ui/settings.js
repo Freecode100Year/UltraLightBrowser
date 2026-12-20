@@ -46,6 +46,9 @@ function action(label, text, fn, danger) {
 let L = { lines: [], subs: [], selected: "public", autoMax: 20 };
 const probe = {};  // line id -> { ms } | { error } | { busy: true }
 const restartNote = "重新启动 UltraLightBrowser 后生效";
+// The Linux build answers getSettings with platform "linux" and runs pages in CEF, not WebView2.
+const isLinux = () => s.platform === "linux";
+const engineName = () => isLinux() ? "Chromium 内核（CEF）" : "WebView2";
 
 function networkSection() {
   const lineName = (id) => id === "public" ? "内置公共线路" : id === "auto" ? "自动选择" : (L.lines.find((l) => l.id === id) || {}).name || "";
@@ -132,7 +135,8 @@ function linesSection() {
       L.lines.length || L.subs.length ? null : el("div", { class: "empty", text: "还没有线路。点“导入链接…”粘贴分享链接，或“添加订阅…”。" }),
       el("small", { class: "muted", style: { display: "block", padding: "10px 4px 0" },
         text: "支持 vless://、trojan://、vmess://、ss:// 分享链接，传输方式 TCP / WebSocket / HTTPUpgrade / XHTTP / gRPC，安全 TLS / REALITY。" +
-          "也支持 hysteria2:// / hy2://（可带 Salamander 混淆）、socks5://（可带账号密码，加 security=tls 可套 TLS）和 gRPC 传输。暂不支持 TUIC、跳过证书验证的链接。线路和订阅经 Windows 加密保存在本机，只有当前 Windows 账户能读取。" + restartNote + "。" })));
+          "也支持 hysteria2:// / hy2://（可带 Salamander 混淆）、socks5://（可带账号密码，加 security=tls 可套 TLS）和 gRPC 传输。暂不支持 TUIC、跳过证书验证的链接。" +
+          (isLinux() ? "线路和订阅加密保存在本机，只有当前用户能读取。" : "线路和订阅经 Windows 加密保存在本机，只有当前 Windows 账户能读取。") + restartNote + "。" })));
 }
 
 async function importLinks() {
@@ -198,7 +202,7 @@ function extensionsSection() {
       recommendedCard(),
       el("small", { class: "muted", style: { display: "block", padding: "10px 4px 0" },
         text: "扩展只在普通窗口运行，不在无痕窗口运行。为保护隐私，关闭浏览器时会清除扩展自己保存的设置和数据（扩展本身保留）。" +
-          "只安装你信任的扩展：扩展能读取和修改你打开的网页。部分扩展用到 WebView2 不支持的功能，可能无法加载。" })));
+          "只安装你信任的扩展：扩展能读取和修改你打开的网页。部分扩展用到 " + engineName() + " 不支持的功能，可能无法加载。" })));
 }
 
 // 推荐扩展: downloaded from the official source when asked, checked, then installed.
@@ -219,7 +223,7 @@ function recommendedCard() {
       text: "点「安装」时才从 Chrome 网上应用店下载，并校验开发者签名，确认是原版后再安装。下载走 ULB 当前的线路。" }),
     el("div", { class: "list" }, items),
     el("small", { class: "muted wrap", style: { padding: "6px 4px 0" },
-      text: "想用油猴 / 篡改猴脚本？不用装扩展：用下面的「用户脚本」（ULB 自带）导入 .user.js 即可。WebView2 加载不了篡改猴、暴力猴这类脚本管理扩展。" }));
+      text: "想用油猴 / 篡改猴脚本？不用装扩展：用下面的「用户脚本」（ULB 自带）导入 .user.js 即可。" + engineName() + " 加载不了篡改猴、暴力猴这类脚本管理扩展。" }));
 }
 
 async function installRecommended(r, update) {
@@ -324,8 +328,8 @@ function build() {
     ...(s.supportsTabSuspend === false ? [] : [section("tabs", "标签页",
       row("后台标签页自动挂起：", select("tabSuspendMinutes", [[0, "永不"], [5, "5 分钟后"], [10, "10 分钟后"], [30, "30 分钟后"], [60, "1 小时后"]]),
         "未播放声音的后台标签页会暂停运行以节省内存和电量，切换回来时自动恢复。"))]),
-    section("appearance", "外观",
-      row("界面透明度：", opacity("uiOpacity"), "15%–100%（默认 100% 不透明），调低后整个浏览器窗口呈半透明（冰块/玻璃效果），可以透过窗口看到后面的内容。")),
+    ...(s.supportsUiOpacity === false ? [] : [section("appearance", "外观",
+      row("界面透明度：", opacity("uiOpacity"), "15%–100%（默认 100% 不透明），调低后整个浏览器窗口呈半透明（冰块/玻璃效果），可以透过窗口看到后面的内容。"))]),
     section("search", "搜索",
       row("搜索引擎：", select("searchEngine", [["google", "Google"], ["brave", "Brave"], ["bing", "Bing"], ["duckduckgo", "DuckDuckGo"], ["startpage", "Startpage"], ["baidu", "百度"]]))),
     section("start", "起始页",
@@ -356,13 +360,15 @@ function build() {
       row("文本大小：", select("readerFontSize", [15, 17, 19, 21, 24, 28].map((n) => [n, n + " 像素"])))),
     section("advanced", "高级",
       row("使用硬件加速", sw("hardwareAcceleration"), "更改后需重新启动 UltraLightBrowser。"),
-      row("显卡视频增强", sw("videoEnhancement", !s.hardwareAcceleration),
+      s.supportsVideoEnhancement === false ? null : row("显卡视频增强", sw("videoEnhancement", !s.hardwareAcceleration),
         "让显卡在播放视频时做超分辨率（NVIDIA RTX Video Super Resolution、Intel 显卡超分），NVIDIA 显卡另可把 SDR 视频转成 HDR（RTX Video HDR）。" +
         "还需在 NVIDIA App →「系统 → 视频」里开启对应功能；HDR 还需 HDR 显示器并打开 Windows HDR。只在画面被放大且电脑接着电源时起作用，DRM 视频可能不支持。更改后需重新启动 UltraLightBrowser。"),
-      row("预先载入链接", sw("preloadLinks", !s.preloadAvailable), "指针停在同一网站的链接上时提前下载该网页，点按后打开更快。对新标签页生效。" +
+      s.supportsPreload === false ? null : row("预先载入链接", sw("preloadLinks", !s.preloadAvailable), "指针停在同一网站的链接上时提前下载该网页，点按后打开更快。对新标签页生效。" +
         (s.preloadAvailable ? "" : "当前不可用：使用 WARP 或 macOS 浏览器UA标识时浏览器内核不进行预先载入。")),
       row("版本：", el("span", { class: "muted", text: "UltraLightBrowser " + s.version })),
       row("项目主页：", el("a", { href: "https://github.com/Freecode100Year/UltraLightBrowser", style: { color: "var(--accent)" }, text: "github.com/Freecode100Year/UltraLightBrowser" }))));
+  // Sections this build does not offer (e.g. 标签页 when tabs cannot be suspended) leave no dead link.
+  document.querySelectorAll("nav a").forEach((a) => { a.style.display = document.getElementById(a.hash.slice(1)) ? "" : "none"; });
   if (location.hash && !rendered) document.querySelector(location.hash)?.scrollIntoView();
   rendered = true;
 }

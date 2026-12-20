@@ -19,7 +19,11 @@ use std::path::PathBuf;
 use std::rc::Rc;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
-use ulb_cef::{BrowserEvent, BrowserPolicy, CefConfig, CefRuntime};
+use serde_json::{json, Value};
+use ulb_cef::{
+    BrowserEvent, BrowserPolicy, CefConfig, CefRuntime, JsDialogKind, JsDialogReply, RpcReply,
+    RpcResponder,
+};
 use ulb_core::audio_dsp::{build_audio_dsp_script, build_audio_update_script};
 use ulb_core::config::{ConfigStore, DEFAULT_HOME_URL};
 use ulb_core::extension_pkg::{find_recommended_extension, store_download_url};
@@ -30,13 +34,16 @@ use ulb_core::line_store::LineStore;
 use ulb_core::omarchy_theme::{
     read_theme_generation_token, ToolbarPalette,
 };
-use ulb_core::ui_bridge::{dispatch_rpc, BridgeContext, SideEffect, TabView};
+use ulb_core::ui_bridge::{
+    dispatch_rpc, recommended_staging_file, reply_err, reply_ok, BridgeContext, Deferred,
+    SideEffect, TabView,
+};
 use ulb_core::user_agent::build_macos_edge_user_agent;
-use ulb_core::user_scripts::UserScriptStore;
+use ulb_core::user_scripts::{parse_meta, UserScriptStore};
 use ulb_core::util::{domain_of, now_epoch_ms};
 use ulb_core::warp_host::{
-    load_encrypted_lines, run_download_extension, run_fetch_subscription, run_probe,
-    save_encrypted_lines, WarpConfig, WarpStatus, WarpSupervisor,
+    load_encrypted_lines, run_download_extension, run_fetch_subscription, run_parse_only,
+    run_probe, save_encrypted_lines, WarpConfig, WarpStatus, WarpSupervisor,
 };
 
 /// Shared mutable paths/binaries needed across the browser window lifetime.
@@ -62,6 +69,8 @@ struct HostStores {
     total_blocked_ads: u64,
     rpc_calls: u64,
     pending_fx: Vec<SideEffect>,
+    /// Page requests waiting for the GTK main thread (file choosers), answered by `responder`.
+    pending_ui: Vec<(Value, Deferred, RpcResponder)>,
 }
 
 impl HostStores {
@@ -288,6 +297,161 @@ fn url_encode(input: &str) -> String {
     out
 }
 
+/// Answers an extension install from a file chooser and tells the window to refresh extensions.
+fn installed_reply(stores: &Arc<Mutex<HostStores>>, id: &Value, r: Result<String, String>) -> String {
+    match r {
+        Ok(name) => {
+            stores.lock().unwrap().pending_fx.push(SideEffect::ReloadExtensionsRuntime);
+            reply_ok(id, json!({ "installed": name }))
+        }
+        Err(e) => reply_err(id, &e),
+    }
+}
+
+/// Installs a user script file chosen on the settings page. Plain JavaScript (no
+/// `==UserScript==` block) goes back to the page, which asks which sites it runs on.
+fn import_script_file(stores: &Arc<Mutex<HostStores>>, id: &Value, path: &std::path::Path) -> String {
+    let Ok(bytes) = std::fs::read(path) else {
+        return reply_err(id, "无法读取脚本文件");
+    };
+    if bytes.len() > 2 * 1024 * 1024 {
+        return reply_err(id, "脚本超过 2 MB");
+    }
+    let mut code = String::from_utf8_lossy(&bytes).into_owned();
+    if let Some(stripped) = code.strip_prefix('\u{feff}') {
+        code = stripped.to_string();
+    }
+    let name = path
+        .file_name()
+        .map(|n| n.to_string_lossy().into_owned())
+        .unwrap_or_default();
+    let meta = match parse_meta(&code) {
+        None => return reply_ok(id, json!({ "needSites": true, "name": name, "code": code })),
+        Some(Err(e)) => return reply_err(id, &e),
+        Some(Ok(meta)) => meta,
+    };
+    let mut st = stores.lock().unwrap();
+    st.scripts.load();
+    if let Err(e) = st.scripts.install(&code, &name, "") {
+        return reply_err(id, &e);
+    }
+    if st.scripts.save().is_err() {
+        return reply_err(id, "无法保存脚本");
+    }
+    st.pending_fx.push(SideEffect::ScriptsChanged);
+    let shown = if meta.name.is_empty() { name } else { meta.name };
+    reply_ok(id, json!({ "installed": shown, "ignored": meta.ignored }))
+}
+
+/// Starts work a page request could not finish under the store lock. File choosers wait for
+/// the GTK main thread; everything else runs `ulb-warp` on a helper thread.
+fn start_deferred(stores: Arc<Mutex<HostStores>>, id: Value, work: Deferred, responder: RpcResponder) {
+    if matches!(work, Deferred::PickExtension { .. } | Deferred::PickScriptFile) {
+        stores.lock().unwrap().pending_ui.push((id, work, responder));
+        return;
+    }
+    std::thread::spawn(move || {
+        let reply = match run_deferred(&stores, &work) {
+            Ok(result) => reply_ok(&id, result),
+            Err(e) => reply_err(&id, &e),
+        };
+        responder.send(reply);
+    });
+}
+
+/// A line's name for messages; links without one show their first characters instead.
+fn shown_link_name(link: &str) -> String {
+    let name = LineStore::name_of(link);
+    if name.is_empty() {
+        link.chars().take(60).collect()
+    } else {
+        name
+    }
+}
+
+/// Runs one helper-thread request and returns the page's result.
+fn run_deferred(stores: &Arc<Mutex<HostStores>>, work: &Deferred) -> Result<Value, String> {
+    let (bin, socks) = {
+        let st = stores.lock().unwrap();
+        (st.paths.warp_bin.clone(), st.warp_status.port)
+    };
+    let bin = bin.ok_or_else(|| "未找到 ulb-warp 组件".to_string())?;
+    match work {
+        Deferred::AddLines { links } => {
+            let refs: Vec<&str> = links.iter().map(String::as_str).collect();
+            let checks = run_parse_only(&bin, &refs, Duration::from_secs(15))?;
+            let mut good = Vec::new();
+            let mut invalid = Vec::new();
+            for (i, link) in links.iter().enumerate() {
+                match checks.iter().find(|c| c.index == i) {
+                    Some(c) if c.ok => good.push(link.as_str()),
+                    found => invalid.push(json!({
+                        "name": shown_link_name(link),
+                        "reason": found.map_or("检查程序没有返回结果（可能超时），请重试", |c| c.error.as_str()),
+                    })),
+                }
+            }
+            let mut st = stores.lock().unwrap();
+            let added = st.lines.add(&good, "");
+            if added > 0 {
+                save_encrypted_lines(&st.paths.data_dir, &st.lines).map_err(|_| "无法保存线路".to_string())?;
+            }
+            Ok(json!({ "added": added, "duplicate": good.len() - added, "invalid": invalid }))
+        }
+        Deferred::ProbeLines { lines } => {
+            let out = run_probe(&bin, lines, Duration::from_secs(90))?;
+            let mut map = serde_json::Map::new();
+            for o in out {
+                let v = if o.latency_ms >= 0 && o.error.is_empty() {
+                    json!({ "ms": o.latency_ms })
+                } else {
+                    json!({ "error": o.error })
+                };
+                map.insert(o.id, v);
+            }
+            Ok(Value::Object(map))
+        }
+        Deferred::FetchSub { sub_id, url, name } => {
+            let (links, skipped) = run_fetch_subscription(&bin, url, socks, Duration::from_secs(70))?;
+            let refs: Vec<&str> = links.iter().map(String::as_str).collect();
+            let mut st = stores.lock().unwrap();
+            let before = st.lines.selected().to_string();
+            let target = if sub_id.is_empty() {
+                st.lines.add_sub(name, url)
+            } else {
+                sub_id.clone()
+            };
+            if !st.lines.replace_sub(&target, &refs, now_epoch_ms()) {
+                return Err("订阅不存在".to_string());
+            }
+            save_encrypted_lines(&st.paths.data_dir, &st.lines).map_err(|_| "无法保存线路".to_string())?;
+            let s = &st.config.settings;
+            if before != st.lines.selected() && s.warp_enabled && s.use_line {
+                st.pending_fx.push(SideEffect::RestartWarp);
+            }
+            let count = st.lines.lines().iter().filter(|l| l.sub == target).count();
+            Ok(json!({ "count": count, "skipped": skipped }))
+        }
+        Deferred::DownloadRecommended { key } => {
+            let rec = find_recommended_extension(key).ok_or_else(|| "未知的推荐扩展".to_string())?;
+            let dest = recommended_staging_file(&stores.lock().unwrap().extensions, rec.key);
+            if let Some(dir) = dest.parent() {
+                let _ = std::fs::create_dir_all(dir);
+            }
+            let url = if rec.url.is_empty() {
+                store_download_url(rec.store_id)
+            } else {
+                rec.url.to_string()
+            };
+            run_download_extension(&bin, &url, &dest, rec.store_id, rec.sha256, socks, Duration::from_secs(150))
+                .map_err(|e| format!("下载失败：{e}"))?;
+            Ok(json!(true))
+        }
+        Deferred::PickExtension { .. } | Deferred::PickScriptFile => Err("内部错误".to_string()),
+    }
+}
+
+
 pub fn run_browser(
     app: &Application,
     paths: AppPaths,
@@ -311,7 +475,7 @@ pub fn run_browser(
     let mut extensions = ExtensionsStore::new(&paths.data_dir);
     extensions.load_index();
 
-    let mut scripts = UserScriptStore::new(paths.data_dir.join("scripts"), "2.15.0");
+    let mut scripts = UserScriptStore::new(paths.data_dir.join("scripts"), "2.15.1");
     scripts.load();
 
     let (ipc_tx, ipc_rx) = std::sync::mpsc::channel::<IpcCommand>();
@@ -334,6 +498,7 @@ pub fn run_browser(
         total_blocked_ads: 0,
         rpc_calls: 0,
         pending_fx: Vec::new(),
+        pending_ui: Vec::new(),
     };
 
     let init_policy = host_stores.build_policy(false);
@@ -353,6 +518,7 @@ pub fn run_browser(
     let policy = Arc::new(Mutex::new(init_policy));
 
     let stores_rpc = Arc::clone(&stores);
+    let stores_later = Arc::clone(&stores);
     let rpc_cb: ulb_cef::RpcCallback = Arc::new(Mutex::new(Box::new(move |raw_json: &str| {
         let mut st = stores_rpc.lock().unwrap();
         let active_id = st.active_tab_id;
@@ -375,9 +541,17 @@ pub fn run_browser(
         if let Some(outcome) = dispatch_rpc(&mut ctx, raw_json) {
             st.rpc_calls += 1;
             st.pending_fx.extend(outcome.side_effects);
-            outcome.response_json
+            match outcome.deferred {
+                None => RpcReply::Now(outcome.response_json),
+                Some((id, work)) => {
+                    let stores = Arc::clone(&stores_later);
+                    RpcReply::Later(Box::new(move |responder| {
+                        start_deferred(stores, id, work, responder)
+                    }))
+                }
+            }
         } else {
-            r#"{"error":"invalid rpc"}"#.to_string()
+            RpcReply::Now(r#"{"error":"invalid rpc"}"#.to_string())
         }
     })));
 
@@ -707,6 +881,7 @@ impl BrowserWindow {
         }
 
         let mut popups = Vec::new();
+        let mut dialogs = Vec::new();
         let mut blocked_count = 0u64;
         let mut find_upd = None;
         let mut need_redraw = false;
@@ -772,6 +947,9 @@ impl BrowserWindow {
                         }
                         BrowserEvent::OpenPopup(u) => popups.push(u),
                         BrowserEvent::BlockedResource => blocked_count += 1,
+                        BrowserEvent::JsDialog { kind, origin, message, default_text, reply } => {
+                            dialogs.push((kind, origin, message, default_text, reply));
+                        }
                     }
                 }
             }
@@ -804,6 +982,19 @@ impl BrowserWindow {
 
         for u in popups {
             self.new_tab(&u, true);
+        }
+
+        for (kind, origin, message, default_text, reply) in dialogs {
+            self.show_js_dialog(kind, &origin, &message, &default_text, reply);
+        }
+
+        let ui_jobs = {
+            let st = self.state.borrow();
+            let mut host = st.stores.lock().unwrap();
+            std::mem::take(&mut host.pending_ui)
+        };
+        for (id, work, responder) in ui_jobs {
+            self.run_ui_job(id, work, responder);
         }
 
         let fx_batch: Vec<SideEffect> = {
@@ -877,64 +1068,8 @@ impl BrowserWindow {
                     self.show_toast("扩展未激活或未声明页面");
                 }
             }
-            SideEffect::ProbeLines(lines) => {
-                let bin_opt = self.state.borrow().stores.lock().unwrap().paths.warp_bin.clone();
-                if let Some(bin) = bin_opt {
-                    std::thread::spawn(move || {
-                        let _ = run_probe(&bin, &lines, Duration::from_secs(15));
-                    });
-                }
-            }
-            SideEffect::FetchSubscription { id, url } => {
-                let stores = Arc::clone(&self.state.borrow().stores);
-                let (bin_opt, socks) = {
-                    let s = stores.lock().unwrap();
-                    (s.paths.warp_bin.clone(), s.warp_status.port)
-                };
-                if let Some(bin) = bin_opt {
-                    std::thread::spawn(move || {
-                        if let Ok(links) = run_fetch_subscription(&bin, &url, socks, Duration::from_secs(20)) {
-                            let refs: Vec<&str> = links.iter().map(String::as_str).collect();
-                            let mut s = stores.lock().unwrap();
-                            s.lines.replace_sub(&id, &refs, now_epoch_ms());
-                            let _ = save_encrypted_lines(&s.paths.data_dir, &s.lines);
-                        }
-                    });
-                }
-            }
-            SideEffect::DownloadRecommendedExtension(key) => {
-                if let Some(rec) = find_recommended_extension(&key) {
-                    let stores = Arc::clone(&self.state.borrow().stores);
-                    let (bin_opt, socks, data_dir) = {
-                        let s = stores.lock().unwrap();
-                        (s.paths.warp_bin.clone(), s.warp_status.port, s.paths.data_dir.clone())
-                    };
-                    if let Some(bin) = bin_opt {
-                        let url = if rec.url.is_empty() {
-                            store_download_url(rec.store_id)
-                        } else {
-                            rec.url.to_string()
-                        };
-                        let crx_dest = data_dir.join(format!("{}.crx", rec.key));
-                        std::thread::spawn(move || {
-                            if run_download_extension(
-                                &bin,
-                                &url,
-                                &crx_dest,
-                                rec.store_id,
-                                rec.sha256,
-                                socks,
-                                Duration::from_secs(45),
-                            )
-                            .is_ok()
-                            {
-                                let mut s = stores.lock().unwrap();
-                                let _ = s.extensions.install_package(&crx_dest, rec.key);
-                                let _ = std::fs::remove_file(&crx_dest);
-                            }
-                        });
-                    }
-                }
+            SideEffect::ScriptsChanged => {
+                self.state.borrow_mut().sync_policy();
             }
             SideEffect::ReloadExtensionsRuntime => {
                 self.show_toast("扩展列表已更新，将在下次启动时应用到 Chromium");
@@ -943,6 +1078,164 @@ impl BrowserWindow {
                 self.spawn_private_window();
             }
             SideEffect::CloseOverview | SideEffect::ExitReader => {}
+        }
+    }
+
+    /// Shows a page's `alert()` / `confirm()` / `prompt()` over the window and answers it.
+    fn show_js_dialog(
+        self: &Rc<Self>,
+        kind: JsDialogKind,
+        origin: &str,
+        message: &str,
+        default_text: &str,
+        reply: JsDialogReply,
+    ) {
+        let host = domain_of(origin);
+        let title = if host.is_empty() || host == "ulb.internal" {
+            "UltraLightBrowser".to_string()
+        } else {
+            format!("{host} 显示")
+        };
+        if kind != JsDialogKind::Prompt {
+            let buttons: &[&str] = if kind == JsDialogKind::Confirm { &["取消", "确定"] } else { &["确定"] };
+            let ok_index = buttons.len() as i32 - 1;
+            let dialog = gtk4::AlertDialog::builder()
+                .modal(true)
+                .message(title)
+                .detail(message)
+                .buttons(buttons)
+                .cancel_button(0)
+                .default_button(ok_index)
+                .build();
+            dialog.choose(Some(&self.window), gtk4::gio::Cancellable::NONE, move |res| {
+                reply.answer(res.map(|i| i == ok_index).unwrap_or(false), "");
+            });
+            return;
+        }
+
+        let win = gtk4::Window::builder()
+            .transient_for(&self.window)
+            .modal(true)
+            .title(title.as_str())
+            .resizable(false)
+            .default_width(420)
+            .build();
+        let body = GtkBox::new(Orientation::Vertical, 12);
+        body.set_margin_top(18);
+        body.set_margin_bottom(18);
+        body.set_margin_start(18);
+        body.set_margin_end(18);
+        let label = Label::new(Some(message));
+        label.set_wrap(true);
+        label.set_xalign(0.0);
+        let entry = Entry::new();
+        entry.set_text(default_text);
+        let buttons = GtkBox::new(Orientation::Horizontal, 8);
+        buttons.set_halign(gtk4::Align::End);
+        let cancel = Button::with_label("取消");
+        let ok = Button::with_label("确定");
+        ok.add_css_class("suggested-action");
+        buttons.append(&cancel);
+        buttons.append(&ok);
+        body.append(&label);
+        body.append(&entry);
+        body.append(&buttons);
+        win.set_child(Some(&body));
+        win.set_default_widget(Some(&ok));
+
+        let r = reply.clone();
+        let (w, e) = (win.clone(), entry.clone());
+        ok.connect_clicked(move |_| {
+            r.answer(true, &e.text());
+            w.close();
+        });
+        let r = reply.clone();
+        let w = win.clone();
+        entry.connect_activate(move |e| {
+            r.answer(true, &e.text());
+            w.close();
+        });
+        let w = win.clone();
+        cancel.connect_clicked(move |_| w.close());
+        // Closing by any other way (Esc, the window's close button) cancels; answered dialogs ignore it.
+        win.connect_close_request(move |_| {
+            reply.answer(false, "");
+            glib::Propagation::Proceed
+        });
+        let esc = EventControllerKey::new();
+        let w = win.clone();
+        esc.connect_key_pressed(move |_, key, _, _| {
+            if key == gdk::Key::Escape {
+                w.close();
+                return glib::Propagation::Stop;
+            }
+            glib::Propagation::Proceed
+        });
+        win.add_controller(esc);
+        win.present();
+        entry.grab_focus();
+    }
+
+    /// Asks for a file or folder for a settings-page request, installs it, and answers the page.
+    fn run_ui_job(self: &Rc<Self>, id: Value, work: Deferred, responder: RpcResponder) {
+        let stores = Arc::clone(&self.state.borrow().stores);
+        let dialog = gtk4::FileDialog::builder().modal(true).build();
+        let filters = gtk4::gio::ListStore::new::<gtk4::FileFilter>();
+        let add_filter = |name: &str, patterns: &[&str]| {
+            let f = gtk4::FileFilter::new();
+            f.set_name(Some(name));
+            for p in patterns {
+                f.add_pattern(p);
+            }
+            filters.append(&f);
+        };
+        match work {
+            Deferred::PickExtension { folder: true } => {
+                dialog.set_title("选择已解压的扩展文件夹");
+                dialog.select_folder(Some(&self.window), gtk4::gio::Cancellable::NONE, move |res| {
+                    let reply = match res.ok().and_then(|f| f.path()) {
+                        None => reply_ok(&id, Value::Null),
+                        Some(path) => {
+                            let r = stores.lock().unwrap().extensions.install_folder(&path);
+                            installed_reply(&stores, &id, r)
+                        }
+                    };
+                    responder.send(reply);
+                });
+            }
+            Deferred::PickExtension { folder: false } => {
+                dialog.set_title("选择扩展安装包");
+                add_filter("扩展包 (*.crx, *.zip)", &["*.crx", "*.zip"]);
+                add_filter("所有文件", &["*"]);
+                dialog.set_filters(Some(&filters));
+                dialog.open(Some(&self.window), gtk4::gio::Cancellable::NONE, move |res| {
+                    let reply = match res.ok().and_then(|f| f.path()) {
+                        None => reply_ok(&id, Value::Null),
+                        Some(path) => {
+                            let r = stores.lock().unwrap().extensions.install_package(&path, "");
+                            installed_reply(&stores, &id, r)
+                        }
+                    };
+                    responder.send(reply);
+                });
+            }
+            Deferred::PickScriptFile => {
+                dialog.set_title("导入用户脚本");
+                add_filter("用户脚本 (*.js)", &["*.js"]);
+                add_filter("所有文件", &["*"]);
+                dialog.set_filters(Some(&filters));
+                dialog.open(Some(&self.window), gtk4::gio::Cancellable::NONE, move |res| {
+                    let reply = match res.ok().and_then(|f| f.path()) {
+                        None => reply_ok(&id, Value::Null),
+                        Some(path) => import_script_file(&stores, &id, &path),
+                    };
+                    responder.send(reply);
+                });
+            }
+            other => {
+                // Not a main-thread job; run it like any other deferred request.
+                start_deferred(stores, id, other, responder);
+            }
         }
     }
 
@@ -1179,7 +1472,7 @@ impl BrowserWindow {
         add("reading-list", Box::new(|bw| bw.new_tab(&internal_url("bookmarks.html#reading"), true)));
         add("overview", Box::new(|bw| bw.new_tab(&internal_url("overview.html"), true)));
         add("extensions", Box::new(|bw| bw.new_tab(&internal_url("settings.html#extensions"), true)));
-        add("manage-lines", Box::new(|bw| bw.new_tab(&internal_url("settings.html#warp"), true)));
+        add("manage-lines", Box::new(|bw| bw.new_tab(&internal_url("settings.html#lines"), true)));
         add("settings", Box::new(|bw| bw.new_tab(&internal_url("settings.html"), true)));
         add("ua-selftest", Box::new(|bw| bw.new_tab(&internal_url("selftest.html"), true)));
         add("about", Box::new(|bw| {

@@ -9,7 +9,7 @@
 </p>
 
 <p align="center">
-  <a href="https://dl.freedom8964.com/"><img src="https://img.shields.io/badge/下载-v2.15.0-blue" alt="下载"></a>
+  <a href="https://dl.freedom8964.com/"><img src="https://img.shields.io/badge/下载-v2.15.1-blue" alt="下载"></a>
   <a href="https://github.com/Freecode100Year/UltraLightBrowser"><img src="https://img.shields.io/badge/源码-GitHub-181717?logo=github" alt="GitHub"></a>
   <a href="https://gitlab.com/sj9292008133/UltraLightBrowser"><img src="https://img.shields.io/badge/源码-GitLab-fc6d26?logo=gitlab" alt="GitLab"></a>
   <img src="https://img.shields.io/badge/Windows-10%20%7C%2011%20x64-0078d4?logo=windows" alt="Windows">
@@ -101,7 +101,7 @@ UltraLightBrowser 把这些问题放在一个浏览器里解决：**不用安装
 需要 Windows 10/11 x64 和 [WebView2 Runtime](https://developer.microsoft.com/microsoft-edge/webview2/)（Windows 11 已自带）。下载后建议校验：
 
 ```powershell
-Get-FileHash .\UltraLightBrowser-v2.15.0-Windows-x64.exe -Algorithm SHA256   # 与 SHA256SUMS.txt 对比
+Get-FileHash .\UltraLightBrowser-v2.15.1-Windows-x64.exe -Algorithm SHA256   # 与 SHA256SUMS.txt 对比
 ```
 
 Windows 版在 GitHub 的 Windows 虚拟机上用 Visual Studio 编译，C 运行库静态链接，不用另装 VC++ 运行库。
@@ -531,6 +531,7 @@ tests/                       单元测试、页面资源检查、Windows 界面�
 
 ## 最近更新
 
+- **v2.15.1**：修复 Omarchy（Linux）版打开设置后右侧一片空白：Linux 版与设置页之间的数据格式对不上，页面渲染出错。现在设置页各项都能正常显示和修改；导入线路会先检查链接、测速显示毫秒或失败原因、订阅和推荐扩展能下载并回报结果，「加载已解压的扩展」「安装 .crx / .zip」「导入脚本文件」会弹出文件选择框，用户脚本的安装、停用、删除会保存下来。网页里的确认框、提示框和输入框（删除线路、清除历史记录等用到）以前在 Linux 版不显示、直接当作取消，现在正常弹出。菜单「管理我的线路…」直接跳到「我的线路」。
 - **v2.15.0**：两台内置线路统一在美东时间（纽约）每天下午 4:00 更换入口 IPv6 地址，夏令时也是当地 4 点整（以前是世界标准时间零点，即美东晚上 7 点或 8 点）。两台服务器已更新，并继续提供旧规则的地址，v2.14 及更早的版本照常可用；新旧地址都已实测连通。
 - **v2.14.0**：内置公共线路增加第二台服务器。浏览器同时测试两台，用更快的那台，一台连不上时自动换到另一台。新服务器同样只经 IPv6 连接、入口地址每天更换，出口经 Cloudflare WARP，网站看不到服务器的真实地址；已实测连通、测速和自动切换。电脑版和安卓版都已更新。服务器脚本新增 `--dnat-port`，Xray 可以监听别的端口，对外仍是 443。
 - **v2.13.0**：内置公共线路的入口 IPv6 地址从每 3 天换一次改为每天换一次，单个地址被封锁的影响更小。线路服务器已更新，同时保留旧的 3 天地址，没升级的旧版继续可用；新版也会尝试旧的 3 天地址，连自己架设、还没更新脚本的服务器也不受影响。今天的新地址、旧的 3 天地址和固定地址都已实测连通。WARP 出口 IP 仍然 3 天换一次。

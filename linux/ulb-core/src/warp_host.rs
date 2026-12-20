@@ -74,7 +74,8 @@ pub fn parse_warp_line(raw: &str, status: &mut WarpStatus) {
             status.error.clear();
         }
     } else if let Some(rest) = line.strip_prefix("ENDPOINT ") {
-        status.endpoint = rest.trim().to_string();
+        // "ENDPOINT <ip:port> <rtt ms>"
+        status.endpoint = rest.split_whitespace().next().unwrap_or_default().to_string();
     } else if line.starts_with("SCAN ") {
         status.probing = line == "SCAN start";
     } else if let Some(rest) = line.strip_prefix("LINE ") {
@@ -290,11 +291,43 @@ impl Drop for WarpSupervisor {
     }
 }
 
-/// Result for one line probed via `ulb-warp -probe`.
+/// Result for one line probed via `ulb-warp -probe`: round-trip ms, or why it failed.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ProbeOutcome {
     pub id: String,
     pub latency_ms: i32,
+    pub error: String,
+}
+
+/// Parses `ulb-warp -probe` stdout ("PROBE <i> <ms>" / "PROBE <i> fail <reason>") for `ids`.
+pub fn parse_probe_output(ids: &[String], stdout: &str) -> Vec<ProbeOutcome> {
+    let mut results: Vec<ProbeOutcome> = ids
+        .iter()
+        .map(|id| ProbeOutcome {
+            id: id.clone(),
+            latency_ms: -1,
+            error: "超时".to_string(),
+        })
+        .collect();
+    for line in stdout.lines() {
+        let Some(rest) = line.strip_prefix("PROBE ") else {
+            continue;
+        };
+        let Some((idx_str, status)) = rest.split_once(' ') else { continue };
+        let Ok(idx) = idx_str.parse::<usize>() else { continue };
+        let Some(item) = results.get_mut(idx) else { continue };
+        let status = status.trim();
+        if let Some(reason) = status.strip_prefix("fail") {
+            item.error = reason.trim().to_string();
+            if item.error.is_empty() {
+                item.error = "不可用".to_string();
+            }
+        } else if let Ok(ms) = status.parse::<i32>() {
+            item.latency_ms = ms;
+            item.error.clear();
+        }
+    }
+    results
 }
 
 fn run_oneshot_stdout(
@@ -342,7 +375,7 @@ fn run_oneshot_stdout(
     Ok((code, output))
 }
 
-/// Runs `ulb-warp -probe` over a slice of lines and returns per-line RTT in ms (`-1` = unreachable).
+/// Runs `ulb-warp -probe` over a slice of lines and returns per-line RTT in ms (`-1` + `error` = unreachable).
 pub fn run_probe(
     binary: &Path,
     lines: &[LineEntry],
@@ -356,28 +389,8 @@ pub fn run_probe(
         .collect::<Vec<_>>()
         .join("\n");
     let (_, stdout) = run_oneshot_stdout(cmd, Some(("ULB_PROBE", payload)), timeout)?;
-    let mut results: Vec<ProbeOutcome> = lines
-        .iter()
-        .map(|l| ProbeOutcome {
-            id: l.id.clone(),
-            latency_ms: -1,
-        })
-        .collect();
-
-    for line in stdout.lines() {
-        let Some(rest) = line.strip_prefix("PROBE ") else {
-            continue;
-        };
-        let mut parts = rest.splitn(2, ' ');
-        let Some(idx_str) = parts.next() else { continue };
-        let Some(ms_str) = parts.next() else { continue };
-        let Ok(idx) = idx_str.parse::<usize>() else { continue };
-        let Ok(ms) = ms_str.trim().parse::<i32>() else { continue };
-        if let Some(item) = results.get_mut(idx) {
-            item.latency_ms = ms;
-        }
-    }
-    Ok(results)
+    let ids: Vec<String> = lines.iter().map(|l| l.id.clone()).collect();
+    Ok(parse_probe_output(&ids, &stdout))
 }
 
 /// Result of checking line syntax via `ulb-warp -probe -parse-only`.
@@ -414,12 +427,13 @@ pub fn run_parse_only(binary: &Path, lines: &[&str], timeout: Duration) -> Resul
 }
 
 /// Fetches a subscription URL through `ulb-warp -fetch` (optionally via SOCKS5 port).
+/// Returns the usable links and how many entries were skipped as unsupported.
 pub fn run_fetch_subscription(
     binary: &Path,
     url: &str,
     socks_port: u16,
     timeout: Duration,
-) -> Result<Vec<String>, String> {
+) -> Result<(Vec<String>, usize), String> {
     let mut cmd = Command::new(binary);
     cmd.arg("-fetch");
     if socks_port > 0 {
@@ -427,12 +441,19 @@ pub fn run_fetch_subscription(
     }
     let (code, stdout) = run_oneshot_stdout(cmd, Some(("ULB_FETCH", url.to_string())), timeout)?;
     let mut links = Vec::new();
+    let mut skipped = 0;
     let mut err_msg = None;
     for line in stdout.lines() {
         if let Some(link) = line.strip_prefix("LINK ") {
             links.push(link.to_string());
+        } else if let Some(rest) = line.strip_prefix("FETCHED ") {
+            skipped = rest
+                .split_whitespace()
+                .nth(1)
+                .and_then(|n| n.parse().ok())
+                .unwrap_or(0);
         } else if let Some(err) = line.strip_prefix("ERROR ") {
-            err_msg = Some(err.to_string());
+            err_msg = Some(err.strip_prefix("fetch: ").unwrap_or(err).to_string());
         }
     }
     if let Some(e) = err_msg {
@@ -441,7 +462,7 @@ pub fn run_fetch_subscription(
     if code != 0 && links.is_empty() {
         return Err(format!("更新订阅失败 (exit {code})"));
     }
-    Ok(links)
+    Ok((links, skipped))
 }
 
 /// Downloads a verified extension CRX archive via `ulb-warp -download` (SHA-256 + CRX3 signer verified in Go).
@@ -470,7 +491,7 @@ pub fn run_download_extension(
         if let Some(n) = line.strip_prefix("DOWNLOADED ") {
             bytes = n.trim().parse::<u64>().ok();
         } else if let Some(err) = line.strip_prefix("ERROR ") {
-            err_msg = Some(err.to_string());
+            err_msg = Some(err.strip_prefix("download: ").unwrap_or(err).to_string());
         }
     }
     if let Some(e) = err_msg {
@@ -490,7 +511,7 @@ mod tests {
     fn parses_warp_stdout_lines() {
         let mut s = WarpStatus::default();
         parse_warp_line("PORT 54321", &mut s);
-        parse_warp_line("ENDPOINT 162.159.192.1:2408", &mut s);
+        parse_warp_line("ENDPOINT 162.159.192.1:2408 37", &mut s);
         parse_warp_line("SCAN start", &mut s);
         assert!(s.probing);
         parse_warp_line("SCAN done", &mut s);
@@ -527,6 +548,17 @@ mod tests {
         assert_eq!(loaded.lines()[0].name, "JP");
 
         let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn parses_probe_output_with_failure_reasons() {
+        let ids = vec!["l1".to_string(), "l2".to_string(), "l3".to_string()];
+        let out = parse_probe_output(&ids, "PROBE 0 123\nPROBE 1 fail 连不上\nnoise\n");
+        assert_eq!(out[0].latency_ms, 123);
+        assert!(out[0].error.is_empty());
+        assert_eq!(out[1].latency_ms, -1);
+        assert_eq!(out[1].error, "连不上");
+        assert_eq!(out[2].error, "超时");
     }
 
     #[test]

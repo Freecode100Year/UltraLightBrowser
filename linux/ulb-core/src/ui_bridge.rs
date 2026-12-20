@@ -1,5 +1,5 @@
 use crate::config::{migrate_mac_platform_version, AppSettings, ConfigStore};
-use crate::extension_pkg::recommended_extensions;
+use crate::extension_pkg::{find_recommended_extension, recommended_extensions};
 use crate::extensions_store::ExtensionsStore;
 use crate::internal_pages::{internal_url, is_internal_url, page_name};
 use crate::library::{Library, SavedTab, BOOKMARKS_FOLDER, FAVORITES_FOLDER};
@@ -41,9 +41,7 @@ pub enum SideEffect {
     SyncAdblock,
     RestartWarp,
     RescanWarp,
-    ProbeLines(Vec<LineEntry>),
-    FetchSubscription { id: String, url: String },
-    DownloadRecommendedExtension(String),
+    ScriptsChanged,
     ReloadExtensionsRuntime,
     OpenExtensionPage { dir: String, options: bool },
     OpenUrl { url: String, new_tab: bool, activate: bool },
@@ -55,11 +53,41 @@ pub enum SideEffect {
     ExitReader,
 }
 
+/// Work a command cannot finish while the stores are locked: it runs on a helper thread or
+/// needs the GTK main thread, and answers the page when it is done (`reply_ok` / `reply_err`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Deferred {
+    /// Check share links with `ulb-warp -probe -parse-only`, then add the usable ones.
+    AddLines { links: Vec<String> },
+    /// Measure lines with `ulb-warp -probe`; answers `{ id: { ms } | { error } }`.
+    ProbeLines { lines: Vec<LineEntry> },
+    /// Download a subscription; `sub_id` empty adds a new one named `name`. Answers `{ count, skipped }`.
+    FetchSub { sub_id: String, url: String, name: String },
+    /// Download and verify a recommended extension into the staging file.
+    DownloadRecommended { key: String },
+    /// Ask for an unpacked extension folder (`folder`) or a .crx / .zip file, then install it.
+    PickExtension { folder: bool },
+    /// Ask for a user script file, then install it or ask the page for its sites.
+    PickScriptFile,
+}
+
 /// Result of dispatching one JSON RPC message from an internal `ulb.internal` page.
 #[derive(Debug, Clone)]
 pub struct RpcOutcome {
     pub response_json: String,
     pub side_effects: Vec<SideEffect>,
+    /// When set, `response_json` is empty: the page gets its answer once this work is done.
+    pub deferred: Option<(Value, Deferred)>,
+}
+
+/// JSON answer `{ id, result }` for a request.
+pub fn reply_ok(id: &Value, result: Value) -> String {
+    json!({ "id": id, "result": result }).to_string()
+}
+
+/// JSON answer `{ id, error }` for a request; the page shows `msg`.
+pub fn reply_err(id: &Value, msg: &str) -> String {
+    json!({ "id": id, "error": msg }).to_string()
 }
 
 /// Mutable references to browser stores and current UI context for RPC dispatch.
@@ -90,16 +118,116 @@ fn bool_arg(args: &Value, key: &str, default: bool) -> bool {
 
 fn ok_response(id: &Value, result: Value, side_effects: Vec<SideEffect>) -> RpcOutcome {
     RpcOutcome {
-        response_json: json!({ "id": id, "result": result }).to_string(),
+        response_json: reply_ok(id, result),
         side_effects,
+        deferred: None,
     }
 }
 
 fn err_response(id: &Value, msg: &str) -> RpcOutcome {
     RpcOutcome {
-        response_json: json!({ "id": id, "error": msg }).to_string(),
+        response_json: reply_err(id, msg),
         side_effects: Vec::new(),
+        deferred: None,
     }
+}
+
+fn deferred_response(id: &Value, work: Deferred, side_effects: Vec<SideEffect>) -> RpcOutcome {
+    RpcOutcome {
+        response_json: String::new(),
+        side_effects,
+        deferred: Some((id.clone(), work)),
+    }
+}
+
+/// Splits pasted text into trimmed non-empty lines.
+/// Where a downloaded recommended extension waits between `downloadRecommendedExtension`
+/// and `installRecommendedExtension`.
+pub fn recommended_staging_file(ext: &ExtensionsStore, key: &str) -> std::path::PathBuf {
+    ext.folder().join(format!(".staging-download-{key}"))
+}
+
+fn split_lines(text: &str) -> Vec<String> {
+    text.lines()
+        .map(str::trim)
+        .filter(|l| !l.is_empty())
+        .map(str::to_string)
+        .collect()
+}
+
+/// The settings page's network status line, e.g. "已连接，入口 162.159.192.1:2408".
+fn warp_status_text(s: &AppSettings, w: &WarpStatus) -> String {
+    let mut text = if !s.warp_enabled {
+        "已关闭".to_string()
+    } else if w.up {
+        "已连接".to_string()
+    } else if !w.error.is_empty() && !w.running && w.port == 0 {
+        format!("不可用（{}）", w.error)
+    } else if w.reason.is_empty() && w.error.is_empty() {
+        "正在连接…".to_string()
+    } else {
+        let mut t = if s.warp_fail_closed || s.use_line {
+            "未连接（已阻止联网）".to_string()
+        } else {
+            "未连接（直接连接）".to_string()
+        };
+        match w.reason.as_str() {
+            "noipv6" => t.push_str("：本机没有 IPv6 网络，这条线路需要 IPv6"),
+            "unreachable" => t.push_str("：连不到入口服务器"),
+            "handshake" => t.push_str("：入口服务器拒绝了连接，链接可能已失效"),
+            _ => {}
+        }
+        t
+    };
+    if s.warp_enabled && !w.endpoint.is_empty() {
+        text.push_str("，入口 ");
+        text.push_str(&w.endpoint);
+    }
+    text
+}
+
+fn extensions_json(ext: &mut ExtensionsStore) -> Value {
+    let list: Vec<Value> = ext
+        .list()
+        .iter()
+        .map(|e| {
+            json!({
+                "dir": e.dir,
+                "name": e.name,
+                "version": e.version,
+                "description": e.description,
+                "enabled": e.enabled,
+                "loaded": !e.id.is_empty(),
+                "error": e.error,
+                "popup": !e.popup.is_empty(),
+                "options": !e.options.is_empty(),
+                "proxy": e.proxy,
+                "source": e.source,
+            })
+        })
+        .collect();
+    Value::Array(list)
+}
+
+fn scripts_json(scripts: &UserScriptStore) -> Value {
+    let list: Vec<Value> = scripts
+        .scripts()
+        .iter()
+        .map(|s| {
+            let sites: Vec<&String> = s.matches.iter().chain(s.includes.iter()).collect();
+            json!({
+                "id": s.id,
+                "name": s.name,
+                "version": s.version,
+                "description": s.description,
+                "sites": sites,
+                "enabled": s.enabled,
+                "ignored": s.ignored,
+                "runAt": s.run_at,
+            })
+        })
+        .collect();
+    Value::Array(list)
 }
 
 fn lines_snapshot(ctx: &BridgeContext<'_>) -> Value {
@@ -135,14 +263,27 @@ fn lines_snapshot(ctx: &BridgeContext<'_>) -> Value {
         "selected": ctx.lines.selected(),
         "lines": lines,
         "subs": subs,
+        "autoMax": LineStore::AUTO_MAX,
     })
 }
 
-fn settings_snapshot(s: &AppSettings) -> Value {
+fn settings_snapshot(ctx: &BridgeContext<'_>) -> Value {
+    let s = &ctx.config.settings;
     json!({
+        "platform": "linux",
+        "version": ctx.scripts.app_version(),
         "startupPage": s.startup_page,
         "newTabPage": s.new_tab_page,
         "startUrl": s.start_url,
+        "homeUrl": s.start_url,
+        "supportsUiOpacity": false,
+        "supportsVideoEnhancement": false,
+        "networkMode": if !s.warp_enabled { "direct" } else if s.use_line { "line" } else { "warp" },
+        "lineMode": s.warp_enabled && s.use_line,
+        "warpStatus": warp_status_text(s, ctx.warp),
+        "siteCount": ctx.library.site_count(),
+        "preloadAvailable": false,
+        "supportsPreload": false,
         "searchEngine": s.search_engine,
         "userAgentProfile": s.user_agent_profile,
         "macPlatformVersion": s.mac_platform_version,
@@ -173,115 +314,84 @@ fn settings_snapshot(s: &AppSettings) -> Value {
     })
 }
 
-fn apply_setting(s: &mut AppSettings, key: &str, v: &Value, fx: &mut Vec<SideEffect>) -> bool {
-    let as_bool = |v: &Value| v.as_bool();
-    let as_str = |v: &Value| v.as_str().map(|x| x.to_string());
+/// Applies one `setSetting` from a page. Keys and values are the ones the shared UI pages send
+/// (the same contract as the Windows build); anything else is refused with a message.
+fn apply_setting(s: &mut AppSettings, key: &str, v: &Value, fx: &mut Vec<SideEffect>) -> Result<(), String> {
+    let invalid = || "invalid value".to_string();
+    let boolean = || v.as_bool().ok_or_else(invalid);
+    let choice = |allowed: &[&str]| -> Result<String, String> {
+        v.as_str()
+            .filter(|x| allowed.contains(x))
+            .map(str::to_string)
+            .ok_or_else(invalid)
+    };
+    let int = || v.as_i64().ok_or_else(invalid);
 
     match key {
-        "startupPage" => {
-            if let Some(val) = as_str(v).filter(|x| matches!(x.as_str(), "home" | "restore" | "blank")) {
-                s.startup_page = val;
+        "startupPage" => s.startup_page = choice(&["start", "home"])?,
+        "newTabPage" => s.new_tab_page = choice(&["start", "blank", "home"])?,
+        "homeUrl" | "startUrl" => {
+            let raw = v.as_str().ok_or_else(invalid)?.trim();
+            let url = if raw.contains("://") { raw.to_string() } else { format!("https://{raw}") };
+            let ok = (url.starts_with("https://") || url.starts_with("http://"))
+                && !domain_of(&url).is_empty();
+            if !ok {
+                return Err("主页必须是 http/https 网址".to_string());
             }
-        }
-        "newTabPage" => {
-            if let Some(val) = as_str(v).filter(|x| matches!(x.as_str(), "home" | "blank")) {
-                s.new_tab_page = val;
-            }
-        }
-        "startUrl" => {
-            if let Some(val) = as_str(v) {
-                s.start_url = val;
-            }
+            s.start_url = url;
         }
         "searchEngine" => {
-            if let Some(val) = as_str(v).filter(|x| matches!(x.as_str(), "google" | "bing" | "duckduckgo" | "baidu")) {
-                s.search_engine = val;
-            }
+            s.search_engine = choice(&["google", "brave", "bing", "duckduckgo", "startpage", "baidu"])?
         }
-        "userAgentProfile" => {
-            if let Some(val) = as_str(v).filter(|x| matches!(x.as_str(), "default" | "chrome" | "edge" | "safari")) {
-                s.user_agent_profile = val;
-            }
-        }
+        "userAgentProfile" => s.user_agent_profile = choice(&["default", "macos-edge"])?,
         "macPlatformVersion" => {
-            if let Some(val) = as_str(v).filter(|x| !x.is_empty() && x.len() <= 16) {
-                s.mac_platform_version = migrate_mac_platform_version(&val);
-            }
+            let val = v.as_str().filter(|x| !x.is_empty() && x.len() <= 16).ok_or_else(invalid)?;
+            s.mac_platform_version = migrate_mac_platform_version(val);
         }
-        "hardwareAcceleration" => if let Some(b) = as_bool(v) { s.hardware_acceleration = b; },
-        "videoEnhancement" => if let Some(b) = as_bool(v) { s.video_enhancement = b; },
+        "hardwareAcceleration" => s.hardware_acceleration = boolean()?,
+        "videoEnhancement" => s.video_enhancement = boolean()?,
         "enableAdBlock" => {
-            if let Some(b) = as_bool(v) {
-                s.enable_ad_block = b;
-                fx.push(SideEffect::SyncAdblock);
-            }
+            s.enable_ad_block = boolean()?;
+            fx.push(SideEffect::SyncAdblock);
         }
-        "saveHistory" => if let Some(b) = as_bool(v) { s.save_history = b; },
-        "preloadLinks" => if let Some(b) = as_bool(v) { s.preload_links = b; },
+        "saveHistory" => s.save_history = boolean()?,
+        "preloadLinks" => s.preload_links = boolean()?,
+        "networkMode" => {
+            let mode = choice(&["direct", "warp", "line"])?;
+            s.warp_enabled = mode != "direct";
+            s.use_line = mode == "line";
+            fx.push(SideEffect::RestartWarp);
+        }
         "warpEnabled" => {
-            if let Some(b) = as_bool(v) {
-                s.warp_enabled = b;
-                fx.push(SideEffect::RestartWarp);
-            }
+            s.warp_enabled = boolean()?;
+            fx.push(SideEffect::RestartWarp);
         }
         "warpFailClosed" => {
-            if let Some(b) = as_bool(v) {
-                s.warp_fail_closed = b;
-                fx.push(SideEffect::RestartWarp);
-            }
+            s.warp_fail_closed = boolean()?;
+            fx.push(SideEffect::RestartWarp);
         }
         "useLine" => {
-            if let Some(b) = as_bool(v) {
-                s.use_line = b;
-                fx.push(SideEffect::RestartWarp);
-            }
+            s.use_line = boolean()?;
+            fx.push(SideEffect::RestartWarp);
         }
-        "systemAudioPassthrough" => if let Some(b) = as_bool(v) { s.system_audio_passthrough = b; },
-        "enableSurroundSound" => if let Some(b) = as_bool(v) { s.enable_surround_sound = b; },
-        "surroundSoundMode" => {
-            if let Some(val) = as_str(v).filter(|x| matches!(x.as_str(), "dialogue" | "light" | "standard" | "cinema")) {
-                s.surround_sound_mode = val;
-            }
-        }
-        "audioDeviceMode" => {
-            if let Some(val) = as_str(v).filter(|x| matches!(x.as_str(), "auto" | "headphones" | "speakers")) {
-                s.audio_device_mode = val;
-            }
-        }
-        "enableDeEsser" => if let Some(b) = as_bool(v) { s.enable_de_esser = b; },
-        "enableNightMode" => if let Some(b) = as_bool(v) { s.enable_night_mode = b; },
-        "enableVocalBoost" => if let Some(b) = as_bool(v) { s.enable_vocal_boost = b; },
-        "audioVolumeBoost" => {
-            if let Some(f) = v.as_f64() {
-                s.audio_volume_boost = f.clamp(1.0, 2.5);
-            }
-        }
-        "enableMonoDownmix" => if let Some(b) = as_bool(v) { s.enable_mono_downmix = b; },
-        "startShowFavorites" => if let Some(b) = as_bool(v) { s.start_show_favorites = b; },
-        "startShowReading" => if let Some(b) = as_bool(v) { s.start_show_reading = b; },
-        "startBackground" => {
-            if let Some(val) = as_str(v).filter(|x| matches!(x.as_str(), "aurora" | "graphite" | "indigo" | "warm")) {
-                s.start_background = val;
-            }
-        }
-        "readerTheme" => {
-            if let Some(val) = as_str(v).filter(|x| matches!(x.as_str(), "white" | "sepia" | "gray" | "night")) {
-                s.reader_theme = val;
-            }
-        }
-        "readerFont" => {
-            if let Some(val) = as_str(v).filter(|x| matches!(x.as_str(), "sans" | "serif" | "mono")) {
-                s.reader_font = val;
-            }
-        }
-        "readerFontSize" => {
-            if let Some(n) = v.as_i64() {
-                s.reader_font_size = n.clamp(14, 28) as i32;
-            }
-        }
-        _ => return false,
+        "systemAudioPassthrough" => s.system_audio_passthrough = boolean()?,
+        "enableSurroundSound" => s.enable_surround_sound = boolean()?,
+        "surroundSoundMode" => s.surround_sound_mode = choice(&["light", "standard", "cinema"])?,
+        "audioDeviceMode" => s.audio_device_mode = choice(&["auto", "headphones", "speakers"])?,
+        "enableDeEsser" => s.enable_de_esser = boolean()?,
+        "enableNightMode" => s.enable_night_mode = boolean()?,
+        "enableVocalBoost" => s.enable_vocal_boost = boolean()?,
+        "audioVolumeBoost" => s.audio_volume_boost = v.as_f64().ok_or_else(invalid)?.clamp(1.0, 2.5),
+        "enableMonoDownmix" => s.enable_mono_downmix = boolean()?,
+        "startShowFavorites" => s.start_show_favorites = boolean()?,
+        "startShowReading" => s.start_show_reading = boolean()?,
+        "startBackground" => s.start_background = choice(&["aurora", "ocean", "sunset", "plain"])?,
+        "readerTheme" => s.reader_theme = choice(&["light", "sepia", "gray", "dark"])?,
+        "readerFont" => s.reader_font = choice(&["serif", "sans"])?,
+        "readerFontSize" => s.reader_font_size = int()?.clamp(12, 40) as i32,
+        _ => return Err("unknown setting".to_string()),
     }
-    true
+    Ok(())
 }
 
 /// Handles one JSON RPC request from an internal `ulb.internal` page (`{id, cmd, args}`).
@@ -450,85 +560,46 @@ pub fn dispatch_rpc(ctx: &mut BridgeContext<'_>, raw_json: &str) -> Option<RpcOu
         }
         "getScripts" => {
             ctx.scripts.load();
-            let list: Vec<Value> = ctx
-                .scripts
-                .scripts()
-                .iter()
-                .map(|s| {
-                    json!({
-                        "id": s.id,
-                        "name": s.name,
-                        "namespace": s.ns,
-                        "version": s.version,
-                        "description": s.description,
-                        "runAt": s.run_at,
-                        "enabled": s.enabled,
-                        "matches": s.matches.len() + s.includes.len(),
-                        "ignored": s.ignored,
-                    })
-                })
-                .collect();
-            json!({ "scripts": list })
+            scripts_json(ctx.scripts)
         }
+        "importScriptFile" => return Some(deferred_response(&id, Deferred::PickScriptFile, fx)),
         "installScript" => {
-            match ctx.scripts.install(
+            ctx.scripts.load();
+            if let Err(e) = ctx.scripts.install(
                 &str_arg(&args, "code"),
                 &str_arg(&args, "name"),
-                &str_arg(&args, "match"),
+                &str_arg(&args, "sites"),
             ) {
-                Ok(id_installed) => {
-                    let name = ctx
-                        .scripts
-                        .scripts()
-                        .iter()
-                        .find(|s| s.id == id_installed)
-                        .map(|s| s.name.clone())
-                        .unwrap_or_default();
-                    json!({ "ok": true, "name": name, "id": id_installed })
-                }
-                Err(e) => return Some(err_response(&id, &e)),
+                return Some(err_response(&id, &e));
             }
+            if ctx.scripts.save().is_err() {
+                return Some(err_response(&id, "无法保存脚本"));
+            }
+            fx.push(SideEffect::ScriptsChanged);
+            json!(true)
         }
-        "setScriptEnabled" => {
-            let ok = ctx
-                .scripts
-                .set_enabled(&str_arg(&args, "id"), bool_arg(&args, "enabled", true));
-            json!({ "ok": ok })
+        "setScriptEnabled" | "removeScript" => {
+            ctx.scripts.load();
+            let sid = str_arg(&args, "id");
+            let ok = if cmd == "removeScript" {
+                ctx.scripts.remove(&sid)
+            } else {
+                ctx.scripts.set_enabled(&sid, bool_arg(&args, "enabled", true))
+            };
+            if ok {
+                if ctx.scripts.save().is_err() {
+                    return Some(err_response(&id, "无法保存脚本"));
+                }
+                fx.push(SideEffect::ScriptsChanged);
+            }
+            json!(ok)
         }
-        "removeScript" => {
-            let ok = ctx.scripts.remove(&str_arg(&args, "id"));
-            json!({ "ok": ok })
-        }
-        "getExtensions" => {
-            let list: Vec<Value> = ctx
-                .extensions
-                .list()
-                .iter()
-                .map(|e| {
-                    json!({
-                        "dir": e.dir,
-                        "id": e.id,
-                        "name": e.name,
-                        "version": e.version,
-                        "description": e.description,
-                        "enabled": e.enabled,
-                        "proxy": e.proxy,
-                        "hasPopup": !e.popup.is_empty(),
-                        "hasOptions": !e.options.is_empty(),
-                        "error": e.error,
-                    })
-                })
-                .collect();
-            json!({ "extensions": list })
+        "getExtensions" => json!({ "list": extensions_json(ctx.extensions), "private": ctx.private_mode }),
+        "installExtensionFolder" | "installExtensionFile" => {
+            let folder = cmd == "installExtensionFolder";
+            return Some(deferred_response(&id, Deferred::PickExtension { folder }, fx));
         }
         "getRecommendedExtensions" => {
-            let installed: Vec<String> = ctx
-                .extensions
-                .list()
-                .iter()
-                .filter(|e| !e.source.is_empty())
-                .map(|e| e.source.clone())
-                .collect();
             let list: Vec<Value> = recommended_extensions()
                 .iter()
                 .map(|r| {
@@ -539,15 +610,42 @@ pub fn dispatch_rpc(ctx: &mut BridgeContext<'_>, raw_json: &str) -> Option<RpcOu
                         "note": r.note,
                         "homepage": r.homepage,
                         "proxy": r.proxy,
-                        "installed": installed.iter().any(|s| s == r.key),
                     })
                 })
                 .collect();
-            json!({ "items": list })
+            Value::Array(list)
         }
         "downloadRecommendedExtension" => {
-            fx.push(SideEffect::DownloadRecommendedExtension(str_arg(&args, "key")));
-            json!({ "started": true })
+            let key = str_arg(&args, "key");
+            if find_recommended_extension(&key).is_none() {
+                return Some(err_response(&id, "未知的推荐扩展"));
+            }
+            if ctx.private_mode {
+                return Some(err_response(&id, "无痕窗口不运行扩展，请在普通窗口安装"));
+            }
+            if ctx.config.settings.warp_enabled && ctx.warp.port == 0 {
+                return Some(err_response(&id, "线路还没连上，连上后再安装"));
+            }
+            return Some(deferred_response(&id, Deferred::DownloadRecommended { key }, fx));
+        }
+        "installRecommendedExtension" => {
+            let key = str_arg(&args, "key");
+            let Some(rec) = find_recommended_extension(&key) else {
+                return Some(err_response(&id, "未知的推荐扩展"));
+            };
+            let staged = recommended_staging_file(ctx.extensions, rec.key);
+            if !staged.exists() {
+                return Some(err_response(&id, "请先下载"));
+            }
+            let installed = ctx.extensions.install_package(&staged, rec.key);
+            let _ = std::fs::remove_file(&staged);
+            match installed {
+                Ok(name) => {
+                    fx.push(SideEffect::ReloadExtensionsRuntime);
+                    json!({ "installed": name })
+                }
+                Err(e) => return Some(err_response(&id, &e)),
+            }
         }
         "setExtensionEnabled" => {
             let ok = ctx
@@ -556,116 +654,102 @@ pub fn dispatch_rpc(ctx: &mut BridgeContext<'_>, raw_json: &str) -> Option<RpcOu
             if ok {
                 fx.push(SideEffect::ReloadExtensionsRuntime);
             }
-            json!({ "ok": ok })
+            json!(ok)
         }
         "removeExtension" => {
             let ok = ctx.extensions.remove(&str_arg(&args, "dir"));
             if ok {
                 fx.push(SideEffect::ReloadExtensionsRuntime);
             }
-            json!({ "ok": ok })
+            json!(ok)
         }
         "openExtensionPage" => {
-            fx.push(SideEffect::OpenExtensionPage {
-                dir: str_arg(&args, "dir"),
-                options: bool_arg(&args, "options", false),
-            });
-            json!({ "ok": true })
+            if ctx.private_mode {
+                return Some(err_response(&id, "无痕窗口不运行扩展，请在普通窗口打开"));
+            }
+            let dir = str_arg(&args, "dir");
+            let options = str_arg(&args, "page") == "options" || bool_arg(&args, "options", false);
+            if ctx.extensions.page_url(&dir, options).is_none() {
+                return Some(err_response(&id, "扩展还没有加载，或没有这个页面"));
+            }
+            fx.push(SideEffect::OpenExtensionPage { dir, options });
+            json!(true)
         }
         "getLines" => lines_snapshot(ctx),
         "addLines" => {
-            let raw = str_arg(&args, "links");
-            let parsed: Vec<&str> = raw
-                .lines()
-                .map(|s| s.trim())
-                .filter(|s| !s.is_empty())
-                .collect();
-            let n = ctx.lines.add(&parsed, "");
-            if n > 0 {
+            let links = split_lines(&str_arg(&args, "text"));
+            if links.is_empty() {
+                return Some(err_response(&id, "没有找到链接"));
+            }
+            if links.len() > 64 {
+                return Some(err_response(&id, "一次最多导入 64 条，订阅请用“添加订阅”"));
+            }
+            return Some(deferred_response(&id, Deferred::AddLines { links }, fx));
+        }
+        "removeLine" | "renameLine" | "selectLine" | "removeSub" => {
+            let target = str_arg(&args, "id");
+            let before = ctx.lines.selected().to_string();
+            let ok = match cmd {
+                "removeLine" => ctx.lines.remove(&target),
+                "renameLine" => ctx.lines.rename(&target, &str_arg(&args, "name")),
+                "selectLine" => ctx.lines.select(&target),
+                _ => ctx.lines.remove_sub(&target),
+            };
+            if ok {
                 fx.push(SideEffect::SaveLines);
-                if ctx.config.settings.warp_enabled && ctx.config.settings.use_line {
+                let s = &mut ctx.config.settings;
+                if cmd == "selectLine" {
+                    // Choosing a line also switches the network to "我的线路".
+                    s.warp_enabled = true;
+                    s.use_line = true;
+                    fx.push(SideEffect::SaveConfig);
+                    fx.push(SideEffect::RestartWarp);
+                } else if before != ctx.lines.selected() && s.warp_enabled && s.use_line {
                     fx.push(SideEffect::RestartWarp);
                 }
             }
-            let mut snap = lines_snapshot(ctx);
-            snap["added"] = json!(n);
-            snap
-        }
-        "removeLine" => {
-            let lid = str_arg(&args, "id");
-            let was_selected = ctx.lines.selected() == lid;
-            ctx.lines.remove(&lid);
-            fx.push(SideEffect::SaveLines);
-            if was_selected && ctx.config.settings.warp_enabled && ctx.config.settings.use_line {
-                fx.push(SideEffect::RestartWarp);
-            }
-            lines_snapshot(ctx)
-        }
-        "renameLine" => {
-            ctx.lines.rename(&str_arg(&args, "id"), &str_arg(&args, "name"));
-            fx.push(SideEffect::SaveLines);
-            lines_snapshot(ctx)
-        }
-        "selectLine" => {
-            let lid = str_arg(&args, "id");
-            ctx.lines.select(&lid);
-            ctx.config.settings.use_line = !lid.is_empty();
-            fx.push(SideEffect::SaveLines);
-            fx.push(SideEffect::SaveConfig);
-            if ctx.config.settings.warp_enabled {
-                fx.push(SideEffect::RestartWarp);
-            }
-            lines_snapshot(ctx)
-        }
-        "removeSub" => {
-            let before = ctx.lines.selected().to_string();
-            ctx.lines.remove_sub(&str_arg(&args, "id"));
-            fx.push(SideEffect::SaveLines);
-            if before != ctx.lines.selected() && ctx.config.settings.warp_enabled && ctx.config.settings.use_line {
-                fx.push(SideEffect::RestartWarp);
-            }
-            lines_snapshot(ctx)
+            json!(ok)
         }
         "probeLines" => {
-            let lines = ctx.lines.lines().to_vec();
+            let mut lines = Vec::new();
+            if let Some(ids) = args.get("ids").and_then(Value::as_array) {
+                for lid in ids.iter().filter_map(Value::as_str) {
+                    if let Some(l) = ctx.lines.find(lid) {
+                        if lines.len() < 64 {
+                            lines.push(l.clone());
+                        }
+                    }
+                }
+            }
             if lines.is_empty() {
-                return Some(err_response(&id, "还没有添加自选线路"));
+                json!({})
+            } else {
+                return Some(deferred_response(&id, Deferred::ProbeLines { lines }, fx));
             }
-            fx.push(SideEffect::ProbeLines(lines));
-            json!({ "started": true })
         }
-        "addSub" => {
-            let url = str_arg(&args, "url");
+        "addSub" | "updateSub" => {
+            let mut url = str_arg(&args, "url").trim().to_string();
             let name = str_arg(&args, "name");
-            if !(url.starts_with("http://") || url.starts_with("https://")) {
-                return Some(err_response(&id, "需要 http:// 或 https:// 订阅地址"));
+            let sub_id = if cmd == "updateSub" { str_arg(&args, "id") } else { String::new() };
+            if cmd == "updateSub" {
+                match ctx.lines.subs().iter().find(|s| s.id == sub_id) {
+                    Some(sub) => url = sub.url.clone(),
+                    None => return Some(err_response(&id, "订阅不存在")),
+                }
+            } else if !(url.starts_with("https://") || url.starts_with("http://")) {
+                return Some(err_response(&id, "订阅地址要以 https:// 开头"));
             }
-            let sub_id = ctx.lines.add_sub(&name, &url);
-            fx.push(SideEffect::SaveLines);
-            fx.push(SideEffect::FetchSubscription { id: sub_id, url });
-            lines_snapshot(ctx)
+            return Some(deferred_response(&id, Deferred::FetchSub { sub_id, url, name }, fx));
         }
-        "updateSub" => {
-            let sub_id = str_arg(&args, "id");
-            let Some(sub) = ctx.lines.subs().iter().find(|s| s.id == sub_id).cloned() else {
-                return Some(err_response(&id, "找不到此订阅"));
-            };
-            fx.push(SideEffect::FetchSubscription {
-                id: sub.id,
-                url: sub.url,
-            });
-            json!({ "started": true })
-        }
-        "getSettings" => settings_snapshot(&ctx.config.settings),
+        "getSettings" => settings_snapshot(ctx),
         "setSetting" => {
             let key = str_arg(&args, "key");
             let val = args.get("value").cloned().unwrap_or(Value::Null);
-            if apply_setting(&mut ctx.config.settings, &key, &val, &mut fx) {
-                fx.push(SideEffect::SaveConfig);
-                json!({ "ok": true })
-            } else {
-                json!({ "ok": false })
+            if let Err(e) = apply_setting(&mut ctx.config.settings, &key, &val, &mut fx) {
+                return Some(err_response(&id, &e));
             }
+            fx.push(SideEffect::SaveConfig);
+            json!(true)
         }
         "clearSiteSettings" => {
             ctx.library.clear_sites();
@@ -910,5 +994,132 @@ mod tests {
         assert_eq!(sv["result"]["blocked"], 128);
 
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    fn call(ctx: &mut BridgeContext<'_>, req: Value) -> (Value, RpcOutcome) {
+        let out = dispatch_rpc(ctx, &req.to_string()).unwrap();
+        let v = if out.response_json.is_empty() {
+            Value::Null
+        } else {
+            serde_json::from_str(&out.response_json).unwrap()
+        };
+        (v, out)
+    }
+
+    /// The settings page (ui/settings.js) reads these exact shapes; a mismatch leaves it blank.
+    #[test]
+    fn settings_page_contract() {
+        let dir = temp_root("settings-page");
+        let mut config = ConfigStore::new(dir.join("config.json"));
+        let mut library = Library::new(dir.join("library.json"));
+        let mut lines = LineStore::new();
+        lines.add(&["vless://11111111-1111-1111-1111-111111111111@example.com:443#JP"], "");
+        let mut extensions = ExtensionsStore::new(&dir);
+        let mut scripts = UserScriptStore::new(dir.join("scripts"), "9.8.7");
+        let warp = WarpStatus { up: true, endpoint: "162.159.192.1:2408".to_string(), ..Default::default() };
+        let mut ctx = BridgeContext {
+            config: &mut config,
+            library: &mut library,
+            lines: &mut lines,
+            extensions: &mut extensions,
+            scripts: &mut scripts,
+            warp: &warp,
+            tabs: &[],
+            reader: None,
+            private_mode: false,
+            active_tab_id: 0,
+            total_blocked_ads: 0,
+        };
+
+        let (v, _) = call(&mut ctx, json!({"id": 1, "cmd": "getSettings"}));
+        let s = &v["result"];
+        assert_eq!(s["platform"], "linux");
+        assert_eq!(s["version"], "9.8.7");
+        assert_eq!(s["networkMode"], "warp");
+        assert_eq!(s["warpStatus"], "已连接，入口 162.159.192.1:2408");
+        assert_eq!(s["homeUrl"], ctx.config.settings.start_url.as_str());
+        assert!(s["siteCount"].is_u64());
+        for key in ["supportsTabSuspend", "supportsUiOpacity", "supportsVideoEnhancement", "supportsPreload"] {
+            assert_eq!(s[key], false, "{key}");
+        }
+
+        let (v, _) = call(&mut ctx, json!({"id": 2, "cmd": "getLines"}));
+        assert_eq!(v["result"]["autoMax"], LineStore::AUTO_MAX);
+        assert!(v["result"]["lines"].is_array());
+        let (v, _) = call(&mut ctx, json!({"id": 3, "cmd": "getExtensions"}));
+        assert!(v["result"]["list"].is_array());
+        assert_eq!(v["result"]["private"], false);
+        let (v, _) = call(&mut ctx, json!({"id": 4, "cmd": "getRecommendedExtensions"}));
+        assert!(!v["result"].as_array().unwrap().is_empty());
+        let (v, _) = call(&mut ctx, json!({"id": 5, "cmd": "getScripts"}));
+        assert!(v["result"].as_array().unwrap().is_empty());
+
+        // Values the page offers are accepted; others come back as errors the page shows.
+        for (key, value) in [
+            ("startupPage", json!("start")),
+            ("newTabPage", json!("blank")),
+            ("searchEngine", json!("startpage")),
+            ("startBackground", json!("ocean")),
+            ("readerTheme", json!("dark")),
+            ("readerFontSize", json!(24)),
+            ("homeUrl", json!("example.org")),
+        ] {
+            let (v, out) = call(&mut ctx, json!({"id": 6, "cmd": "setSetting", "args": {"key": key, "value": value}}));
+            assert_eq!(v["result"], true, "{key}");
+            assert!(out.side_effects.contains(&SideEffect::SaveConfig));
+        }
+        assert_eq!(ctx.config.settings.start_url, "https://example.org");
+        assert_eq!(ctx.config.settings.reader_theme, "dark");
+        let (v, _) = call(&mut ctx, json!({"id": 7, "cmd": "setSetting", "args": {"key": "searchEngine", "value": "yahoo"}}));
+        assert!(v["error"].is_string());
+        let (v, _) = call(&mut ctx, json!({"id": 8, "cmd": "setSetting", "args": {"key": "homeUrl", "value": "ftp://x"}}));
+        assert_eq!(v["error"], "主页必须是 http/https 网址");
+
+        let (v, out) = call(&mut ctx, json!({"id": 9, "cmd": "setSetting", "args": {"key": "networkMode", "value": "direct"}}));
+        assert_eq!(v["result"], true);
+        assert!(!ctx.config.settings.warp_enabled);
+        assert!(out.side_effects.contains(&SideEffect::RestartWarp));
+
+        // Choosing a line switches the network to "我的线路".
+        let lid = ctx.lines.lines()[0].id.clone();
+        let (v, _) = call(&mut ctx, json!({"id": 10, "cmd": "selectLine", "args": {"id": lid}}));
+        assert_eq!(v["result"], true);
+        assert!(ctx.config.settings.warp_enabled && ctx.config.settings.use_line);
+
+        // Slow work is answered later, by the window.
+        let (_, out) = call(&mut ctx, json!({"id": 11, "cmd": "probeLines", "args": {"ids": [lid]}}));
+        assert!(matches!(out.deferred, Some((_, Deferred::ProbeLines { ref lines })) if lines.len() == 1));
+        let (_, out) = call(&mut ctx, json!({"id": 12, "cmd": "addLines", "args": {"text": "a://b\n\n c://d "}}));
+        assert_eq!(out.deferred.unwrap().1, Deferred::AddLines { links: vec!["a://b".into(), "c://d".into()] });
+        let (_, out) = call(&mut ctx, json!({"id": 13, "cmd": "addSub", "args": {"url": "https://example.com/s", "name": "x"}}));
+        assert!(matches!(out.deferred, Some((_, Deferred::FetchSub { .. }))));
+        let (v, _) = call(&mut ctx, json!({"id": 14, "cmd": "addSub", "args": {"url": "ftp://x"}}));
+        assert!(v["error"].is_string());
+        let (_, out) = call(&mut ctx, json!({"id": 15, "cmd": "installExtensionFile"}));
+        assert_eq!(out.deferred.unwrap().1, Deferred::PickExtension { folder: false });
+
+        // Scripts are saved and the injection list refreshed.
+        let (v, out) = call(&mut ctx, json!({"id": 16, "cmd": "installScript", "args": {"code": "console.log(1)", "name": "s", "sites": "*://*/*"}}));
+        assert_eq!(v["result"], true);
+        assert!(out.side_effects.contains(&SideEffect::ScriptsChanged));
+        let mut reloaded = UserScriptStore::new(dir.join("scripts"), "9.8.7");
+        reloaded.load();
+        assert_eq!(reloaded.scripts().len(), 1);
+        let (v, _) = call(&mut ctx, json!({"id": 17, "cmd": "getScripts"}));
+        assert_eq!(v["result"][0]["sites"][0], "*://*/*");
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn warp_status_text_explains_why_it_is_down() {
+        let mut s = AppSettings::default();
+        let mut w = WarpStatus::default();
+        assert_eq!(warp_status_text(&s, &w), "正在连接…");
+        w.reason = "noipv6".to_string();
+        s.use_line = true;
+        assert_eq!(warp_status_text(&s, &w), "未连接（已阻止联网）：本机没有 IPv6 网络，这条线路需要 IPv6");
+        s.warp_enabled = false;
+        assert_eq!(warp_status_text(&s, &w), "已关闭");
     }
 }
