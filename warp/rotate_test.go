@@ -93,3 +93,28 @@ func TestLinkWithRotate6StillParses(t *testing.T) {
 		t.Fatalf("want 5 candidates, got %v", c)
 	}
 }
+
+// Several rotating servers in one automatic line (the built-in public lines):
+// each link's &rotate6 gives its own rotating addresses, then its fixed one.
+func TestAutoCandidatesRotatePerServer(t *testing.T) {
+	now := time.Unix(6922*259200+100, 0)
+	a := testLink + "&rotate6=2001:db8:1:2::/64"
+	b := strings.Replace(testLink, "[2001:db8:1:2::10]", "[2001:db8:9:9::20]", 1) + "&rotate6=2001:db8:9:9::/64"
+	plain := strings.Replace(testLink, "[2001:db8:1:2::10]", "[2001:db8:5:5::30]", 1)
+	c := autoCandidates([]string{a, b, plain}, now)
+	if len(c) != 11 {
+		t.Fatalf("want 5 + 5 + 1 candidates, got %d: %v", len(c), c)
+	}
+	if !strings.Contains(c[0], "@[2001:db8:1:2:1795:7679:50ac:d7eb]:443?") || c[4] != a {
+		t.Fatalf("first server's rotating addresses must come first, then its link: %v", c[:5])
+	}
+	if !strings.Contains(c[5], "@[2001:db8:9:9:") || c[9] != b {
+		t.Fatalf("second server rotates within its own /64: %v", c[5:10])
+	}
+	if c[10] != plain {
+		t.Fatalf("a link without rotate6 is used as is: %s", c[10])
+	}
+	if next := autoCandidates([]string{a, b}, now.Add(RotatePeriod)); next[0] == c[0] || next[1] != c[0] {
+		t.Fatalf("the next day must start with a new address, today's second: %v", next[:2])
+	}
+}

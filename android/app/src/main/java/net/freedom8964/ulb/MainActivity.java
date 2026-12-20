@@ -217,8 +217,7 @@ public class MainActivity extends Activity implements Helper.Listener {
         if (netMode.equals("line")) {
             links = lines.selectedLinks();
             if (links.isEmpty()) {
-                links = Collections.singletonList(Lines.publicLine());
-                rotate = Lines.PUBLIC_ROTATE;
+                links = Lines.publicLines();
             }
         } else {
             links = Collections.emptyList();

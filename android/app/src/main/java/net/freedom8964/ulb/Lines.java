@@ -41,15 +41,22 @@ final class Lines {
     private long nextId = 1;
     private final File file;
 
-    // The public line server answers on a new IPv6 address in this /64 every day
-    // (warp/rotate.go, server/ulb-line-ipv6.sh).
-    static final String PUBLIC_ROTATE = "2001:470:1f07:5f5::/64";
-
-    /** The built-in public line. Assembled from parts so scrapers that collect share links pass it over. */
-    static String publicLine() {
-        return "vl" + "ess://" + "5680cee3-6b91-4739-86b8-5aded88cd227" + "@[" + "2001:470:1f07:5f5:3bcd:d73f:3e79:6b3e" + "]:443" +
-               "?encryption=none&flow=xtls-rprx-vision&security=reality&sni=www.nvidia.com&fp=chrome" +
-               "&pbk=" + "89rnPvfXmhlVxTRQot_US6EV7GWZLaNgTK2aDKINiW4" + "&sid=" + "14702eaec705a52e" + "&type=tcp";
+    /**
+     * The built-in public lines: two servers, each answering on a new IPv6 address of
+     * its own /64 every day (&rotate6, see warp/rotate.go and server/ulb-line-ipv6.sh).
+     * The helper uses the faster one and switches when one stops working.
+     * Assembled from parts so scrapers that collect share links pass them over.
+     */
+    static List<String> publicLines() {
+        return java.util.Arrays.asList(
+            "vl" + "ess://" + "5680cee3-6b91-4739-86b8-5aded88cd227" + "@[" + "2001:470:1f07:5f5:3bcd:d73f:3e79:6b3e" + "]:443" +
+                "?encryption=none&flow=xtls-rprx-vision&security=reality&sni=www.nvidia.com&fp=chrome" +
+                "&pbk=" + "89rnPvfXmhlVxTRQot_US6EV7GWZLaNgTK2aDKINiW4" + "&sid=" + "14702eaec705a52e" + "&type=tcp" +
+                "&rotate6=" + "2001:470:1f07:5f5::/64",
+            "vl" + "ess://" + "cea74bb0-acdf-4bca-a692-e04f7f3c01b9" + "@[" + "2001:470:1f07:6e6:94d9:9847:c8c0:3fa2" + "]:443" +
+                "?encryption=none&flow=xtls-rprx-vision&security=reality&sni=www.intel.com&fp=chrome" +
+                "&pbk=" + "d_8Jmi3XbtFNOh3GevJhxt_cOygURpaJITWI3jhxNxY" + "&sid=" + "ca50852d" + "&type=tcp" +
+                "&rotate6=" + "2001:470:1f07:6e6::/64");
     }
 
     Lines(Context ctx) {

@@ -6,6 +6,8 @@ import (
 	"fmt"
 	"net"
 	"net/http"
+	"net/url"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -31,6 +33,7 @@ type Line struct {
 	cands  []string
 	cur    string // candidate in use
 	auto   bool   // cands are independent servers: use the fastest that works
+	links  []string // auto: the links as given (each may carry &rotate6=<its /64>)
 	up     atomic.Bool
 }
 
@@ -72,13 +75,36 @@ func StartAuto(links []string) (*Line, string, error) {
 	if len(ok) == 0 {
 		return nil, "", fmt.Errorf("没有可用的链接")
 	}
-	l := &Line{link: ok[0], cands: ok, auto: true}
-	inst, server, err := startInst(ok[0])
+	cands := autoCandidates(ok, time.Now())
+	l := &Line{link: ok[0], cands: cands, auto: true, links: ok}
+	inst, server, err := startInst(cands[0])
 	if err != nil {
 		return nil, "", err
 	}
-	l.inst, l.server, l.cur = inst, server, ok[0]
+	l.inst, l.server, l.cur = inst, server, cands[0]
 	return l, server, nil
+}
+
+// autoCandidates lists every address to try for a set of servers: a link with
+// &rotate6=<its /64> contributes its rotating addresses (see rotate.go) before
+// its fixed one, so several rotating servers (the built-in public lines) can
+// share one automatic line.
+func autoCandidates(links []string, now time.Time) []string {
+	var out []string
+	seen := map[string]bool{}
+	for _, link := range links {
+		prefix := ""
+		if u, err := url.Parse(strings.TrimSpace(link)); err == nil {
+			prefix = u.Query().Get("rotate6")
+		}
+		for _, c := range lineCandidates(link, prefix, now) {
+			if !seen[c] {
+				seen[c] = true
+				out = append(out, c)
+			}
+		}
+	}
+	return out
 }
 
 func startInst(link string) (lineEngine, string, error) {
@@ -252,7 +278,11 @@ func (l *Line) Monitor() {
 	first := true
 	lastBest := time.Now()
 	for {
-		if c := lineCandidates(l.link, l.prefix, time.Now()); !l.auto && !sameList(c, l.candidates()) {
+		c := lineCandidates(l.link, l.prefix, time.Now())
+		if l.auto {
+			c = autoCandidates(l.links, time.Now())
+		}
+		if !sameList(c, l.candidates()) {
 			l.mu.Lock()
 			l.cands = c
 			l.mu.Unlock()

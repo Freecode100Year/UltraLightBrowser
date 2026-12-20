@@ -13,7 +13,7 @@
 # 等大家都升级后，可以在 /etc/ulb-line-ipv6.conf 里写 LEGACY=0 关掉。
 #
 # 用法 Usage（需要 root）：
-#   sudo bash ulb-line-ipv6.sh install --uuid <线路UUID> --prefix 2001:db8:1:2::/64 [--dev he-ipv6] [--port 443] [--dnat-to <固定地址>]
+#   sudo bash ulb-line-ipv6.sh install --uuid <线路UUID> --prefix 2001:db8:1:2::/64 [--dev he-ipv6] [--port 443] [--dnat-to <固定地址> [--dnat-port 8443]]
 #   sudo bash ulb-line-ipv6.sh status
 #   sudo bash ulb-line-ipv6.sh apply        （定时器每小时自动运行这一步）
 #   sudo bash ulb-line-ipv6.sh uninstall
@@ -25,6 +25,8 @@
 #   2. --dnat-to <线路原来的固定地址>：Xray 只监听那个固定地址（例如同一端口上还有别的线路）时用。
 #      脚本用独立的 nftables 表 ulb_line，把发往三个周期地址的连接转到固定地址，不改 Xray、不重启 Xray，
 #      也不动其他防火墙规则。整段 /64 已经路由到本机（ip -6 route show table local 里有 local <前缀>）时不再加地址。
+#      --dnat-port <端口>：本机 443 已被别的程序（例如网站）占用时，让 Xray 监听固定地址的另一个端口，
+#      对外仍是 --port（443）：发往轮换地址和固定地址 443 的连接都转到 [固定地址]:<端口>。
 set -euo pipefail
 
 CONF=/etc/ulb-line-ipv6.conf
@@ -37,7 +39,7 @@ LEGACY_PERIOD_SECONDS=259200
 die() { echo "错误 Error: $*" >&2; exit 1; }
 info() { echo "==> $*"; }
 
-UUID="" PREFIX="" DEV="" PORT=443 PERIOD="" DNAT_TO="" LEGACY=1 SHOW_LEGACY=0
+UUID="" PREFIX="" DEV="" PORT=443 PERIOD="" DNAT_TO="" DNAT_PORT="" LEGACY=1 SHOW_LEGACY=0
 parse_args() {
 	while [ $# -gt 0 ]; do
 		case "$1" in
@@ -47,6 +49,7 @@ parse_args() {
 		--port) PORT=$2; shift 2 ;;
 		--period) PERIOD=$2; shift 2 ;;
 		--dnat-to) DNAT_TO=$2; shift 2 ;;
+		--dnat-port) DNAT_PORT=$2; shift 2 ;;
 		--legacy) SHOW_LEGACY=1; shift ;;
 		*) die "未知参数 unknown option: $1" ;;
 		esac
@@ -107,19 +110,21 @@ prefix_is_local() {
 
 # 写入（整表替换）转发规则；nft -f 是原子的，出错时原有规则不变
 apply_dnat() {
-	local set
-	set=$(echo "$1" | paste -sd, -)
+	local set to_port=${DNAT_PORT:-$PORT} addrs=$1
+	# Listening on another port: the fixed address's own $PORT is forwarded too.
+	[ "$to_port" = "$PORT" ] || addrs=$(printf '%s\n%s' "$addrs" "$DNAT_TO")
+	set=$(echo "$addrs" | paste -sd, -)
 	nft -f - <<NFT
 table ip6 ulb_line
 delete table ip6 ulb_line
 table ip6 ulb_line {
 	chain prerouting {
 		type nat hook prerouting priority dstnat; policy accept;
-		ip6 daddr { $set } tcp dport $PORT dnat to [$DNAT_TO]:$PORT
+		ip6 daddr { $set } tcp dport $PORT dnat to [$DNAT_TO]:$to_port
 	}
 	chain output {
 		type nat hook output priority -100; policy accept;
-		ip6 daddr { $set } tcp dport $PORT dnat to [$DNAT_TO]:$PORT
+		ip6 daddr { $set } tcp dport $PORT dnat to [$DNAT_TO]:$to_port
 	}
 }
 NFT
@@ -128,10 +133,11 @@ NFT
 check_listen() {
 	local out
 	if [ -n "${DNAT_TO:-}" ]; then
-		if ss -ltnH "sport = :$PORT" 2>/dev/null | awk '{print $4}' | grep -qiF "[$DNAT_TO]:$PORT"; then
-			echo "  ✓ 固定地址 [$DNAT_TO]:$PORT 有程序在监听，转发目标可用"
+		local tp=${DNAT_PORT:-$PORT}
+		if ss -ltnH "sport = :$tp" 2>/dev/null | awk '{print $4}' | grep -qiF "[$DNAT_TO]:$tp"; then
+			echo "  ✓ 固定地址 [$DNAT_TO]:$tp 有程序在监听，转发目标可用"
 		else
-			echo "  ! [$DNAT_TO]:$PORT 没有程序在监听，转发过去也连不上（Xray 没运行？地址写错？）"
+			echo "  ! [$DNAT_TO]:$tp 没有程序在监听，转发过去也连不上（Xray 没运行？地址写错？）"
 		fi
 		nft list table ip6 ulb_line >/dev/null 2>&1 && echo "  ✓ 转发规则已生效（nft list table ip6 ulb_line 查看）" || echo "  ! 转发规则不存在"
 		return
@@ -179,7 +185,7 @@ status() {
 	load_conf
 	local n
 	n=$(now_period)
-	echo "网卡 dev: $DEV   前缀 prefix: $PREFIX   端口 port: $PORT${DNAT_TO:+   转发到 dnat-to: [$DNAT_TO]:$PORT}"
+	echo "网卡 dev: $DEV   前缀 prefix: $PREFIX   端口 port: $PORT${DNAT_TO:+   转发到 dnat-to: [$DNAT_TO]:${DNAT_PORT:-$PORT}}"
 	echo "今天 today ($n):  $(addr_for "$n")"
 	echo "明天 tomorrow ($((n + 1))): $(addr_for $((n + 1)))  （$(date -d @$(((n + 1) * PERIOD_SECONDS)) '+%F %T %Z') 起）"
 	if [ "${LEGACY:-1}" != 0 ]; then
@@ -207,7 +213,7 @@ install_all() {
 	fi
 	install -m 755 "$0" "$SELF"
 	umask 077
-	printf 'UUID=%q\nPREFIX=%q\nDEV=%q\nPORT=%q\nDNAT_TO=%q\n' "$UUID" "$PREFIX" "$DEV" "$PORT" "$DNAT_TO" >"$CONF"
+	printf 'UUID=%q\nPREFIX=%q\nDEV=%q\nPORT=%q\nDNAT_TO=%q\nDNAT_PORT=%q\n' "$UUID" "$PREFIX" "$DEV" "$PORT" "$DNAT_TO" "$DNAT_PORT" >"$CONF"
 	cat >/etc/systemd/system/$UNIT.service <<EOF
 [Unit]
 Description=UltraLightBrowser line: rotate the IPv6 entry address every day

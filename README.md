@@ -9,7 +9,7 @@
 </p>
 
 <p align="center">
-  <a href="https://dl.freedom8964.com/"><img src="https://img.shields.io/badge/下载-v2.13.0-blue" alt="下载"></a>
+  <a href="https://dl.freedom8964.com/"><img src="https://img.shields.io/badge/下载-v2.14.0-blue" alt="下载"></a>
   <a href="https://github.com/Freecode100Year/UltraLightBrowser"><img src="https://img.shields.io/badge/源码-GitHub-181717?logo=github" alt="GitHub"></a>
   <a href="https://gitlab.com/sj9292008133/UltraLightBrowser"><img src="https://img.shields.io/badge/源码-GitLab-fc6d26?logo=gitlab" alt="GitLab"></a>
   <img src="https://img.shields.io/badge/Windows-10%20%7C%2011%20x64-0078d4?logo=windows" alt="Windows">
@@ -101,7 +101,7 @@ UltraLightBrowser 把这些问题放在一个浏览器里解决：**不用安装
 需要 Windows 10/11 x64 和 [WebView2 Runtime](https://developer.microsoft.com/microsoft-edge/webview2/)（Windows 11 已自带）。下载后建议校验：
 
 ```powershell
-Get-FileHash .\UltraLightBrowser-v2.13.0-Windows-x64.exe -Algorithm SHA256   # 与 SHA256SUMS.txt 对比
+Get-FileHash .\UltraLightBrowser-v2.14.0-Windows-x64.exe -Algorithm SHA256   # 与 SHA256SUMS.txt 对比
 ```
 
 Windows 版在 GitHub 的 Windows 虚拟机上用 Visual Studio 编译，C 运行库静态链接，不用另装 VC++ 运行库。
@@ -154,6 +154,7 @@ curl -fsSL https://raw.githubusercontent.com/Freecode100Year/UltraLightBrowser/m
 **直接用内置公共线路：** 在“网络线路”中选“我的线路”，重新启动即可，不用导入任何东西。
 
 - 公共线路**只能经 IPv6 连接**，你的网络必须有 IPv6（可在 [test-ipv6.com](https://test-ipv6.com/) 检查）。
+- **两台服务器**（v2.14.0 起）：内置公共线路由两台服务器组成，浏览器启动时同时测试两台，用更快的那台；一台连不上时约 2 分钟内自动换到另一台，每小时重新比较一次。两台各有自己的 IPv6 地址段，入口地址都每天更换。
 - **入口地址每天自动更换**（v2.6.0 起每 3 天，v2.13.0 起每天）：服务器每天换一个 IPv6 入口地址，浏览器按同一规则算出新地址，不查 DNS、不用更新程序，单个地址被封也不影响第二天。浏览器同时测试今天、昨天的地址、旧的 3 天地址和原来的固定地址，用排在最前面的可用地址（启动最多多等约 15 秒）。服务器同时保留旧的 3 天地址，没升级的旧版照样能连。
 - 出口经 Cloudflare WARP，网站看不到服务器的真实地址。
 - 服务器不记录访问日志，不允许 BT 下载和发送邮件。
@@ -178,7 +179,7 @@ curl -fsSL https://raw.githubusercontent.com/Freecode100Year/UltraLightBrowser/m
   ```
 
   然后在导入的链接末尾加上 `&rotate6=<同一个 /64>`。脚本每小时检查一次，把昨天、今天、明天的地址（以及旧版浏览器用的 3 天地址）加到网卡上，过期的自动删除，原来的地址不动；`status` 查看当前地址，`uninstall` 卸载。以前装过旧脚本的服务器，用新脚本覆盖 `/usr/local/sbin/ulb-line-ipv6` 即可，配置不用改；等用户都升级后，可在 `/etc/ulb-line-ipv6.conf` 里加一行 `LEGACY=0` 关掉旧的 3 天地址。
-- **Xray 只能监听固定地址时**（例如同一端口上还有别的线路）：安装时加 `--dnat-to <线路原来的固定地址>`。脚本用一张独立的 nftables 表 `ulb_line`，把发往三个周期地址的连接转给固定地址，不改 Xray 配置、不重启 Xray，也不动其他防火墙规则；整段 /64 已路由到本机时不再往网卡加地址。内置公共线路的服务器就是这样配置的。
+- **Xray 只能监听固定地址时**（例如同一端口上还有别的线路）：安装时加 `--dnat-to <线路原来的固定地址>`。脚本用一张独立的 nftables 表 `ulb_line`，把发往三个周期地址的连接转给固定地址，不改 Xray 配置、不重启 Xray，也不动其他防火墙规则；整段 /64 已路由到本机时不再往网卡加地址。内置公共线路的服务器就是这样配置的。服务器的 443 端口已被网站等程序占用时，再加 `--dnat-port <端口>`：Xray 监听固定地址的这个端口，对外仍是 443（第二台内置服务器就是这样）。
 
 **连不上时看原因：** “网络线路”菜单的状态行会写明原因：
 
@@ -530,6 +531,7 @@ tests/                       单元测试、页面资源检查、Windows 界面�
 
 ## 最近更新
 
+- **v2.14.0**：内置公共线路增加第二台服务器。浏览器同时测试两台，用更快的那台，一台连不上时自动换到另一台。新服务器同样只经 IPv6 连接、入口地址每天更换，出口经 Cloudflare WARP，网站看不到服务器的真实地址；已实测连通、测速和自动切换。电脑版和安卓版都已更新。服务器脚本新增 `--dnat-port`，Xray 可以监听别的端口，对外仍是 443。
 - **v2.13.0**：内置公共线路的入口 IPv6 地址从每 3 天换一次改为每天换一次，单个地址被封锁的影响更小。线路服务器已更新，同时保留旧的 3 天地址，没升级的旧版继续可用；新版也会尝试旧的 3 天地址，连自己架设、还没更新脚本的服务器也不受影响。今天的新地址、旧的 3 天地址和固定地址都已实测连通。WARP 出口 IP 仍然 3 天换一次。
 - **v2.12.1**（修复）：导入线路时出现「某条链接：无法检查」。原因是浏览器和检查程序对“什么算一行”的判断不一致：粘贴内容里如果有只含全角空格、不换行空格的行，检查程序会丢掉它而浏览器保留，之后每条链接的检查结果都错位一行，最后一条就没有结果。现在两边的切分规则完全一致（只裁剪普通空格和制表符，只丢空行），并加了测试。检查程序确实没有返回结果时，提示也改成了能看懂的原因。
 - **v2.12.0**：

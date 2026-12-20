@@ -73,17 +73,22 @@ bool PortOpen(int port) {
     return open;
 }
 
-// The public line server answers on a new address in this /64 every day; the
-// helper derives the address (warp/rotate.go, server/ulb-line-ipv6.sh) and falls
-// back to the fixed address in the link while the server has not switched.
-constexpr wchar_t kPublicLineRotate[] = L"2001:470:1f07:5f5::/64";
-
-// The built-in public line, used while no link is imported. Assembled from
-// parts so scrapers that collect share links from GitHub pass it over.
-std::string PublicLine() {
-    return std::string("vl") + "ess://" + "5680cee3-6b91-4739-86b8-5aded88cd227" + "@[" + "2001:470:1f07:5f5:3bcd:d73f:3e79:6b3e" + "]:443" +
-           "?encryption=none&flow=xtls-rprx-vision&security=reality&sni=www.nvidia.com&fp=chrome" +
-           "&pbk=" + "89rnPvfXmhlVxTRQot_US6EV7GWZLaNgTK2aDKINiW4" + "&sid=" + "14702eaec705a52e" + "&type=tcp";
+// The built-in public lines, used while no link is imported: two servers, each
+// answering on a new address of its own /64 every day. The helper derives the
+// addresses from &rotate6 (warp/rotate.go, server/ulb-line-ipv6.sh), falls back
+// to the fixed address in the link, and uses the faster server ("自动选择").
+// Assembled from parts so scrapers that collect share links from GitHub pass them over.
+std::vector<std::string> PublicLines() {
+    return {
+        std::string("vl") + "ess://" + "5680cee3-6b91-4739-86b8-5aded88cd227" + "@[" + "2001:470:1f07:5f5:3bcd:d73f:3e79:6b3e" + "]:443" +
+            "?encryption=none&flow=xtls-rprx-vision&security=reality&sni=www.nvidia.com&fp=chrome" +
+            "&pbk=" + "89rnPvfXmhlVxTRQot_US6EV7GWZLaNgTK2aDKINiW4" + "&sid=" + "14702eaec705a52e" + "&type=tcp" +
+            "&rotate6=" + "2001:470:1f07:5f5::/64",
+        std::string("vl") + "ess://" + "cea74bb0-acdf-4bca-a692-e04f7f3c01b9" + "@[" + "2001:470:1f07:6e6:94d9:9847:c8c0:3fa2" + "]:443" +
+            "?encryption=none&flow=xtls-rprx-vision&security=reality&sni=www.intel.com&fp=chrome" +
+            "&pbk=" + "d_8Jmi3XbtFNOh3GevJhxt_cOygURpaJITWI3jhxNxY" + "&sid=" + "ca50852d" + "&type=tcp" +
+            "&rotate6=" + "2001:470:1f07:6e6::/64",
+    };
 }
 
 } // namespace
@@ -154,7 +159,7 @@ bool WarpManager::SaveStore(const LineStore& store) {
 
 std::vector<std::string> WarpManager::LoadLinks() {
     std::vector<std::string> links = LoadStore().SelectedLinks();
-    if (links.empty()) links.push_back(PublicLine());
+    if (links.empty()) links = PublicLines();
     return links;
 }
 
@@ -381,11 +386,6 @@ bool WarpManager::Launch(int port) {
             env += L"ULB_LINE=" + StringUtils::Utf8ToWide(m_links.front());
         }
         env.push_back(L'\0');
-        // Only the built-in line rotates; an imported server keeps its own address.
-        if (m_links.size() == 1 && m_links.front() == PublicLine()) {
-            env += std::wstring(L"ULB_LINE_ROTATE=") + kPublicLineRotate;
-            env.push_back(L'\0');
-        }
         env.push_back(L'\0');
     }
 
