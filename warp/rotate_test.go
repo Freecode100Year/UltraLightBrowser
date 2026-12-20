@@ -13,14 +13,18 @@ const testLink = "vless://00000000-1111-4222-8333-444444444444@[2001:db8:1:2::10
 
 // The server script computes the same addresses with
 //
-//	printf 'ulb-line-v2|%s|%d' "$UUID" "$PERIOD" | sha256sum | cut -c1-16   (daily)
+//	printf 'ulb-line-v3|%s|%d' "$UUID" "$PERIOD" | sha256sum | cut -c1-16   (daily, 4 pm New York)
+//	printf 'ulb-line-v2|%s|%d' "$UUID" "$PERIOD" | sha256sum | cut -c1-16   (daily, 00:00 UTC, v2.13–v2.14)
 //	printf 'ulb-line-v1|%s|%d' "$UUID" "$PERIOD" | sha256sum | cut -c1-16   (old 3-day)
 //
 // These vectors were produced that way; if they change, servers and browsers disagree.
 func TestRotatedAddrMatchesServerScript(t *testing.T) {
 	p := netip.MustParsePrefix("2001:db8:1:2::/64")
-	if got, want := rotatedAddr(p, "00000000-1111-4222-8333-444444444444", 20766), netip.MustParseAddr("2001:db8:1:2:1795:7679:50ac:d7eb"); got != want {
-		t.Fatalf("daily: got %s, want %s", got, want)
+	if got, want := rotatedAddr(p, "00000000-1111-4222-8333-444444444444", 20806), netip.MustParseAddr("2001:db8:1:2:644c:7a28:e43f:af44"); got != want {
+		t.Fatalf("daily 4 pm: got %s, want %s", got, want)
+	}
+	if got, want := utcDayAddr(p, "00000000-1111-4222-8333-444444444444", 20766), netip.MustParseAddr("2001:db8:1:2:1795:7679:50ac:d7eb"); got != want {
+		t.Fatalf("daily UTC: got %s, want %s", got, want)
 	}
 	if got, want := legacyRotatedAddr(p, "00000000-1111-4222-8333-444444444444", 6922), netip.MustParseAddr("2001:db8:1:2:b7b:8019:b6d2:90a3"); got != want {
 		t.Fatalf("3-day: got %s, want %s", got, want)
@@ -31,10 +35,26 @@ func TestRotatedAddrMatchesServerScript(t *testing.T) {
 	}
 }
 
-func TestRotatePeriodIsOneDay(t *testing.T) {
+// A new address starts at 16:00 New York time, winter and summer.
+func TestRotatePeriodSwitchesAt4pmNewYork(t *testing.T) {
+	for _, c := range []struct {
+		unix int64
+		want int64
+		what string
+	}{
+		{1797800399, 20806, "2026-12-20 15:59:59 EST is still the 19th's address"},
+		{1797800400, 20807, "2026-12-20 16:00:00 EST starts the 20th's"},
+		{1805054399, 20890, "2027-03-14 15:59:59 EDT (daylight saving began that morning)"},
+		{1805054400, 20891, "2027-03-14 16:00:00 EDT"},
+		{1814473800, 21000, "2027-07-01 16:30 EDT"},
+	} {
+		if got := rotatePeriod(time.Unix(c.unix, 0)); got != c.want {
+			t.Errorf("%s: got day %d, want %d", c.what, got, c.want)
+		}
+	}
 	start := time.Unix(20766*86400, 0)
-	if rotatePeriod(start) != 20766 || rotatePeriod(start.Add(-time.Second)) != 20765 || rotatePeriod(start.Add(RotatePeriod-time.Second)) != 20766 {
-		t.Fatal("period boundaries wrong")
+	if utcDayPeriod(start) != 20766 || utcDayPeriod(start.Add(-time.Second)) != 20765 {
+		t.Fatal("UTC day boundaries wrong")
 	}
 	if RotatePeriod != 24*time.Hour || LegacyRotatePeriod != 72*time.Hour {
 		t.Fatal("periods changed")
@@ -46,17 +66,21 @@ func TestRotatePeriodIsOneDay(t *testing.T) {
 }
 
 func TestLineCandidates(t *testing.T) {
-	now := time.Unix(6922*259200+100, 0) // daily period 20766, 3-day period 6922
+	now := time.Unix(6922*259200+100, 0) // 4 pm day 20765, UTC day 20766, 3-day period 6922
 	c := lineCandidates(testLink, "2001:db8:1:2::/64", now)
 	if len(c) != 5 {
 		t.Fatalf("want 5 candidates, got %d: %v", len(c), c)
 	}
-	if !strings.Contains(c[0], "@[2001:db8:1:2:1795:7679:50ac:d7eb]:443?") {
-		t.Fatalf("first candidate is not today's address: %s", c[0])
+	p := netip.MustParsePrefix("2001:db8:1:2::/64")
+	if want := rotatedAddr(p, "00000000-1111-4222-8333-444444444444", 20765).String(); !strings.Contains(c[0], "@["+want+"]:443?") {
+		t.Fatalf("first candidate is not today's address %s: %s", want, c[0])
 	}
-	// Then yesterday's, then the old 3-day schedule (servers not yet updated).
-	if !strings.Contains(c[2], "@[2001:db8:1:2:b7b:8019:b6d2:90a3]:443?") {
-		t.Fatalf("third candidate is not the old 3-day address: %s", c[2])
+	// Then yesterday's, then the older schedules (servers not yet updated).
+	if !strings.Contains(c[2], "@[2001:db8:1:2:1795:7679:50ac:d7eb]:443?") {
+		t.Fatalf("third candidate is not the UTC-day address: %s", c[2])
+	}
+	if !strings.Contains(c[3], "@[2001:db8:1:2:b7b:8019:b6d2:90a3]:443?") {
+		t.Fatalf("fourth candidate is not the old 3-day address: %s", c[3])
 	}
 	if c[4] != testLink {
 		t.Fatalf("last candidate must be the link itself")
@@ -105,7 +129,7 @@ func TestAutoCandidatesRotatePerServer(t *testing.T) {
 	if len(c) != 11 {
 		t.Fatalf("want 5 + 5 + 1 candidates, got %d: %v", len(c), c)
 	}
-	if !strings.Contains(c[0], "@[2001:db8:1:2:1795:7679:50ac:d7eb]:443?") || c[4] != a {
+	if !strings.Contains(c[0], "@[2001:db8:1:2:") || c[4] != a {
 		t.Fatalf("first server's rotating addresses must come first, then its link: %v", c[:5])
 	}
 	if !strings.Contains(c[5], "@[2001:db8:9:9:") || c[9] != b {
