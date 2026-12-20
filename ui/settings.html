@@ -11,7 +11,8 @@ nav a:hover{background:var(--hover);color:var(--text)}
 .main section{scroll-margin-top:20px}
 .setting{display:flex;align-items:center;gap:16px;padding:12px 4px;border-bottom:1px solid #ffffff10}
 .setting:last-child{border-bottom:0}
-.setting .label{flex:1}
+.setting .label{flex:1;min-width:200px}
+.setting>span.muted{flex:0 1 55%;text-align:right}
 .setting .label small{display:block;color:var(--muted);font-size:12px}
 .setting input[type=text],.setting input[type=url]{width:300px}
 .switch{position:relative;width:40px;height:24px;flex:none}
@@ -38,7 +39,7 @@ h3{font-size:14px;margin:6px 4px 6px}
 <div class="page" style="max-width:1000px">
   <h1>设置</h1>
   <div class="layout">
-    <nav><a href="#general">通用</a><a href="#tabs">标签页</a><a href="#search">搜索</a><a href="#start">起始页</a><a href="#network">网络</a><a href="#vpn">获取线路</a><a href="#lines">我的线路</a><a href="#extensions">扩展程序</a><a href="#scripts">用户脚本</a><a href="#privacy">隐私</a><a href="#reader">阅读器</a><a href="#advanced">高级</a></nav>
+    <nav><a href="#general">通用</a><a href="#tabs">标签页</a><a href="#appearance">外观</a><a href="#search">搜索</a><a href="#start">起始页</a><a href="#network">网络</a><a href="#vpn">获取线路</a><a href="#lines">我的线路</a><a href="#extensions">扩展程序</a><a href="#scripts">用户脚本</a><a href="#privacy">隐私</a><a href="#reader">阅读器</a><a href="#advanced">高级</a></nav>
     <div class="main" id="main"></div>
   </div>
 </div>

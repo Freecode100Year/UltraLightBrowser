@@ -112,6 +112,19 @@ struct FrameBuffer {
     height: i32,
     bgra: Vec<u8>,
     dirty: bool,
+    popup: PopupLayer,
+}
+
+/// The widget Chromium opens over the page, such as a `<select>` list or a date picker.
+/// Windowless CEF paints it apart from the page (`PET_POPUP`), so it is drawn on top here.
+#[derive(Default)]
+struct PopupLayer {
+    visible: bool,
+    /// Where it sits in the page, in view (logical) coordinates.
+    rect: (i32, i32, i32, i32),
+    width: i32,
+    height: i32,
+    bgra: Vec<u8>,
 }
 
 struct TabInner {
@@ -133,6 +146,7 @@ impl CefTabView {
             height: 0,
             bgra: Vec::new(),
             dirty: false,
+            popup: PopupLayer::default(),
         }));
         let browser = Arc::new(Mutex::new(0usize));
         let events = Arc::new(Mutex::new(Vec::new()));
@@ -208,6 +222,8 @@ impl CefTabView {
             let fw = fb.width;
             let fh = fb.height;
             let copy = fb.bgra.clone();
+            let popup = (fb.popup.visible && fb.popup.width > 0 && fb.popup.height > 0 && !fb.popup.bgra.is_empty())
+                .then(|| (fb.popup.rect, fb.popup.width, fb.popup.height, fb.popup.bgra.clone()));
             drop(fb);
 
             if let Ok(surf) = ImageSurface::create_for_data(copy, Format::ARgb32, fw, fh, fw * 4) {
@@ -223,6 +239,17 @@ impl CefTabView {
                 let _ = cr.set_source_surface(&surf, 0.0, 0.0);
                 let _ = cr.paint();
                 let _ = cr.restore();
+            }
+            if let Some(((px, py, pw, ph), bw, bh, bgra)) = popup {
+                if let Ok(surf) = ImageSurface::create_for_data(bgra, Format::ARgb32, bw, bh, bw * 4) {
+                    let _ = cr.save();
+                    // The popup buffer is in device pixels; its rect is in view coordinates.
+                    cr.translate(f64::from(px), f64::from(py));
+                    cr.scale(f64::from(pw.max(1)) / f64::from(bw), f64::from(ph.max(1)) / f64::from(bh));
+                    let _ = cr.set_source_surface(&surf, 0.0, 0.0);
+                    let _ = cr.paint();
+                    let _ = cr.restore();
+                }
             }
         });
 
@@ -830,6 +857,8 @@ unsafe extern "C" fn client_get_render(self_: *mut sys::cef_client_t) -> *mut sy
             h.get_view_rect = Some(render_get_view_rect);
             h.get_screen_info = Some(render_get_screen_info);
             h.on_paint = Some(render_on_paint);
+            h.on_popup_show = Some(render_on_popup_show);
+            h.on_popup_size = Some(render_on_popup_size);
         },
         st,
     )
@@ -995,18 +1024,61 @@ unsafe extern "C" fn render_on_paint(
     width: c_int,
     height: c_int,
 ) {
-    if type_ != sys::cef_paint_element_type_t_PET_VIEW || buffer.is_null() || width <= 0 || height <= 0 {
+    if buffer.is_null() || width <= 0 || height <= 0 {
         return;
     }
     let st: &Arc<ClientState> = CefObject::state_from(self_);
     let byte_len = (width as usize) * (height as usize) * 4;
     let slice = std::slice::from_raw_parts(buffer.cast::<u8>(), byte_len);
     let mut fb = st.frame.lock().unwrap();
+    if type_ == sys::cef_paint_element_type_t_PET_POPUP {
+        let p = &mut fb.popup;
+        p.width = width;
+        p.height = height;
+        p.bgra.clear();
+        p.bgra.extend_from_slice(slice);
+        fb.dirty = true;
+        return;
+    }
+    if type_ != sys::cef_paint_element_type_t_PET_VIEW {
+        return;
+    }
     fb.width = width;
     fb.height = height;
     fb.dirty = true;
     fb.bgra.clear();
     fb.bgra.extend_from_slice(slice);
+}
+
+unsafe extern "C" fn render_on_popup_show(
+    self_: *mut sys::cef_render_handler_t,
+    _browser: *mut sys::cef_browser_t,
+    show: c_int,
+) {
+    let st: &Arc<ClientState> = CefObject::state_from(self_);
+    let mut fb = st.frame.lock().unwrap();
+    if show == 0 {
+        // Closed: forget it, so the next one never flashes the old list.
+        fb.popup = PopupLayer::default();
+    } else {
+        fb.popup.visible = true;
+    }
+    fb.dirty = true;
+}
+
+unsafe extern "C" fn render_on_popup_size(
+    self_: *mut sys::cef_render_handler_t,
+    _browser: *mut sys::cef_browser_t,
+    rect: *const sys::cef_rect_t,
+) {
+    if rect.is_null() {
+        return;
+    }
+    let st: &Arc<ClientState> = CefObject::state_from(self_);
+    let r = *rect;
+    let mut fb = st.frame.lock().unwrap();
+    fb.popup.rect = (r.x, r.y, r.width, r.height);
+    fb.dirty = true;
 }
 
 unsafe extern "C" fn life_on_after_created(

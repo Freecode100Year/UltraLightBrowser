@@ -404,7 +404,9 @@ fn draw_centered_text(cr: &Context, r: Rect, text: &str, size: f64, rgba: (f64, 
     // Pango resolves fallback fonts (and clips long titles) consistently.
     let layout = pangocairo::functions::create_layout(cr);
     let mut font = gtk4::pango::FontDescription::from_string("Sans");
-    font.set_size((size * gtk4::pango::SCALE as f64) as i32);
+    // Sizes here are pixels, as they were for Cairo's toy API; Pango's set_size takes points
+    // (a third larger), which made the toolbar text overflow its boxes, e.g. the 无痕浏览 badge.
+    font.set_absolute_size(size * f64::from(gtk4::pango::SCALE));
     layout.set_font_description(Some(&font));
     layout.set_text(text);
     layout.set_width((r.w * gtk4::pango::SCALE as f64) as i32);
@@ -418,7 +420,9 @@ fn draw_centered_text(cr: &Context, r: Rect, text: &str, size: f64, rgba: (f64, 
     let (_, logical) = layout.pixel_extents();
     let (_, text_height) = layout.pixel_size();
     let ty = r.y + ((r.h - text_height as f64) / 2.0).max(0.0) - logical.y() as f64;
-    cr.move_to(r.x - logical.x() as f64, ty);
+    // The layout is r.w wide and aligns its own line; logical.x is that alignment offset,
+    // so subtracting it would undo the centring.
+    cr.move_to(r.x, ty);
     pangocairo::functions::show_layout(cr, &layout);
     cr.new_path();
     let _ = cr.restore();
