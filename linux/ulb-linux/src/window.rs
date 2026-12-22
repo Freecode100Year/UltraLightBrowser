@@ -14,7 +14,7 @@ use gtk4::{
     Application, ApplicationWindow, Box as GtkBox, Button, DrawingArea, Entry, EventControllerKey,
     EventControllerMotion, GestureClick, Label, Orientation, Overlay, PopoverMenu, Stack, Widget,
 };
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::path::PathBuf;
 use std::rc::Rc;
 use std::sync::{Arc, Mutex};
@@ -281,6 +281,12 @@ pub struct BrowserWindow {
     layout: RefCell<ToolbarLayout>,
     cef_runtime: RefCell<Option<CefRuntime>>,
     state: Rc<RefCell<AppState>>,
+    /// Set once the window starts closing; the UI tick stops pumping from then on.
+    closing: Cell<bool>,
+    /// True while `pump_and_process` runs. CEF can spin a nested GLib loop (during
+    /// `cef_do_message_loop_work`, browser close or `cef_shutdown`), which would fire
+    /// the 16ms tick again inside itself and re-borrow our `RefCell`s.
+    pumping: Cell<bool>,
 }
 
 fn url_encode(input: &str) -> String {
@@ -479,10 +485,17 @@ pub fn run_browser(
     scripts.load();
 
     let (ipc_tx, ipc_rx) = std::sync::mpsc::channel::<IpcCommand>();
-    let ipc_guard = start_ipc_server(session.runtime_root(), move |cmd| {
-        let _ = ipc_tx.send(cmd);
-    })
-    .ok();
+    // Only the regular instance owns the single-instance socket. Private and smoke
+    // instances run as their own processes and must not take it over (and later
+    // delete it) from under a regular window that is already running.
+    let ipc_guard = if private_mode {
+        None
+    } else {
+        start_ipc_server(session.runtime_root(), move |cmd| {
+            let _ = ipc_tx.send(cmd);
+        })
+        .ok()
+    };
 
     let mut host_stores = HostStores {
         paths: paths.clone(),
@@ -746,6 +759,8 @@ pub fn run_browser(
         layout: RefCell::new(ToolbarLayout::default()),
         cef_runtime: RefCell::new(cef_runtime),
         state: Rc::clone(&state),
+        closing: Cell::new(false),
+        pumping: Cell::new(false),
     });
 
     bw.apply_theme_css(&palette);
@@ -793,6 +808,14 @@ pub fn run_browser(
     let smoke_started = std::time::Instant::now();
     let smoke_hdr_tick = Arc::clone(&smoke_headers);
     glib::timeout_add_local(Duration::from_millis(16), move || {
+        if bw_tick.closing.get() {
+            return glib::ControlFlow::Break;
+        }
+        if bw_tick.pumping.get() || bw_tick.state.try_borrow_mut().is_err() {
+            // Fired from a nested main loop that CEF is spinning inside our own tick
+            // or inside a handler that is still updating the state.
+            return glib::ControlFlow::Continue;
+        }
         while let Ok(cmd) = ipc_rx.try_recv() {
             match cmd {
                 IpcCommand::Raise => bw_tick.window.present(),
@@ -840,19 +863,32 @@ pub fn run_browser(
     window.connect_close_request({
         let bw_close = Rc::clone(&bw);
         move |_| {
-            {
+            // Stop the UI tick first: closing browsers and cef_shutdown() spin nested
+            // GLib loops, and a tick firing in there used to hit a RefCell that this
+            // handler still held mutably (abort: "already mutably borrowed").
+            bw_close.closing.set(true);
+            // Move everything out of the RefCells before dropping it, so no borrow
+            // guard is alive while CEF runs its shutdown work.
+            let (tabs, warp, audio) = {
                 let mut st = bw_close.state.borrow_mut();
-                st.tabs.clear();
                 st.stores.lock().unwrap().save_all();
-                if let Some(mut w) = st.warp_sup.take() {
-                    w.stop();
-                }
-                if let Some(mut a) = st.audio_watcher.take() {
-                    a.stop();
-                }
+                (
+                    std::mem::take(&mut st.tabs),
+                    st.warp_sup.take(),
+                    st.audio_watcher.take(),
+                )
+            };
+            drop(tabs);
+            if let Some(mut w) = warp {
+                w.stop();
             }
-            bw_close.sidebar_engine.borrow_mut().take();
-            bw_close.cef_runtime.borrow_mut().take();
+            if let Some(mut a) = audio {
+                a.stop();
+            }
+            let sidebar = bw_close.sidebar_engine.borrow_mut().take();
+            drop(sidebar);
+            let runtime = bw_close.cef_runtime.borrow_mut().take();
+            drop(runtime);
             {
                 let mut st = bw_close.state.borrow_mut();
                 st._ipc.take();
@@ -876,8 +912,26 @@ impl BrowserWindow {
     }
 
     fn pump_and_process(self: &Rc<Self>) {
-        if let Some(ref rt) = *self.cef_runtime.borrow() {
-            rt.pump();
+        if self.closing.get() || self.pumping.replace(true) {
+            return;
+        }
+        struct PumpGuard<'a>(&'a Cell<bool>);
+        impl Drop for PumpGuard<'_> {
+            fn drop(&mut self) {
+                self.0.set(false);
+            }
+        }
+        let _guard = PumpGuard(&self.pumping);
+        // A caller up the stack is mid-update (CEF spun a nested loop from inside it):
+        // skip this tick rather than abort on a double borrow.
+        if self.state.try_borrow_mut().is_err() || self.sidebar_engine.try_borrow_mut().is_err() {
+            return;
+        }
+
+        if let Ok(rt) = self.cef_runtime.try_borrow() {
+            if let Some(ref rt) = *rt {
+                rt.pump();
+            }
         }
 
         let mut popups = Vec::new();
@@ -1306,6 +1360,9 @@ impl BrowserWindow {
     fn close_tab(self: &Rc<Self>, id: u64) {
         let next_active: Option<u64>;
         let widget_to_remove: Option<Widget>;
+        // Dropped only after the state borrow ends: closing a CEF browser can spin a
+        // nested main loop that runs the UI tick.
+        let mut closed_tab: Option<TabItem> = None;
         {
             let mut st = self.state.borrow_mut();
             if st.tabs.len() <= 1 {
@@ -1326,6 +1383,7 @@ impl BrowserWindow {
                     st.closed_urls.push(removed.state.url.clone());
                 }
                 widget_to_remove = Some(removed.engine.widget());
+                closed_tab = Some(removed);
                 if st.active_id == id {
                     let next_pos = pos.min(st.tabs.len() - 1);
                     st.active_id = st.tabs[next_pos].state.id;
@@ -1337,6 +1395,7 @@ impl BrowserWindow {
         if let Some(w) = widget_to_remove {
             self.content_stack.remove(&w);
         }
+        drop(closed_tab);
         if let Some(nid) = next_active {
             self.content_stack.set_visible_child_name(&format!("tab-{nid}"));
         }
