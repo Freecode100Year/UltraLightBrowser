@@ -1,4 +1,4 @@
-use crate::ffi::{cef_release, read_cef_str, sys, take_userfree_str, CefObject, CefStr};
+use crate::ffi::{cef_add_ref, cef_release, read_cef_str, sys, take_userfree_str, CefObject, CefStr};
 use crate::scheme::make_static_resource_handler;
 use crate::stealth_headers::{macos_edge_request_headers, map_cef_resource_type};
 use gtk4::cairo::{Format, ImageSurface};
@@ -48,6 +48,65 @@ pub enum BrowserEvent {
     },
     OpenPopup(String),
     BlockedResource,
+    /// A page called `alert()`, `confirm()` or `prompt()`; show it and answer through `reply`.
+    JsDialog {
+        kind: JsDialogKind,
+        origin: String,
+        message: String,
+        default_text: String,
+        reply: JsDialogReply,
+    },
+    /// The value of a script started with `CefTabView::eval_with_reply`, as JSON text.
+    ScriptReply { tag: String, value: String },
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum JsDialogKind {
+    Alert,
+    Confirm,
+    Prompt,
+}
+
+struct JsDialogCallback(Mutex<Option<usize>>);
+
+impl JsDialogCallback {
+    fn finish(&self, ok: bool, input: &str) {
+        let Some(raw) = self.0.lock().unwrap().take() else {
+            return;
+        };
+        let cb = raw as *mut sys::cef_jsdialog_callback_t;
+        let text = CefStr::from_str(input);
+        unsafe {
+            if let Some(cont) = (*cb).cont {
+                cont(cb, c_int::from(ok), text.as_ptr());
+            }
+            cef_release(cb);
+        }
+    }
+}
+
+impl Drop for JsDialogCallback {
+    fn drop(&mut self) {
+        // Never answered (tab closed, dialog not shown): the page sees "cancel".
+        self.finish(false, "");
+    }
+}
+
+/// Answers one page dialog. Clones share it; only the first answer counts, and dropping every
+/// clone unanswered cancels the dialog so the page never stays blocked.
+#[derive(Clone)]
+pub struct JsDialogReply(Arc<JsDialogCallback>);
+
+impl JsDialogReply {
+    pub fn answer(&self, ok: bool, input: &str) {
+        self.0.finish(ok, input);
+    }
+}
+
+impl std::fmt::Debug for JsDialogReply {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("JsDialogReply")
+    }
 }
 
 struct FrameBuffer {
@@ -55,9 +114,23 @@ struct FrameBuffer {
     height: i32,
     bgra: Vec<u8>,
     dirty: bool,
+    popup: PopupLayer,
+}
+
+/// The widget Chromium opens over the page, such as a `<select>` list or a date picker.
+/// Windowless CEF paints it apart from the page (`PET_POPUP`), so it is drawn on top here.
+#[derive(Default)]
+struct PopupLayer {
+    visible: bool,
+    /// Where it sits in the page, in view (logical) coordinates.
+    rect: (i32, i32, i32, i32),
+    width: i32,
+    height: i32,
+    bgra: Vec<u8>,
 }
 
 struct TabInner {
+    marker: String,
     drawing: DrawingArea,
     frame: Arc<Mutex<FrameBuffer>>,
     browser: Arc<Mutex<usize>>,
@@ -76,6 +149,7 @@ impl CefTabView {
             height: 0,
             bgra: Vec::new(),
             dirty: false,
+            popup: PopupLayer::default(),
         }));
         let browser = Arc::new(Mutex::new(0usize));
         let events = Arc::new(Mutex::new(Vec::new()));
@@ -87,7 +161,9 @@ impl CefTabView {
             .can_focus(true)
             .build();
 
+        let marker = reply_marker();
         let view_state = Arc::new(ClientState {
+            marker: marker.clone(),
             frame: Arc::clone(&frame),
             browser: Arc::clone(&browser),
             policy: Arc::clone(&policy),
@@ -151,6 +227,8 @@ impl CefTabView {
             let fw = fb.width;
             let fh = fb.height;
             let copy = fb.bgra.clone();
+            let popup = (fb.popup.visible && fb.popup.width > 0 && fb.popup.height > 0 && !fb.popup.bgra.is_empty())
+                .then(|| (fb.popup.rect, fb.popup.width, fb.popup.height, fb.popup.bgra.clone()));
             drop(fb);
 
             if let Ok(surf) = ImageSurface::create_for_data(copy, Format::ARgb32, fw, fh, fw * 4) {
@@ -167,9 +245,21 @@ impl CefTabView {
                 let _ = cr.paint();
                 let _ = cr.restore();
             }
+            if let Some(((px, py, pw, ph), bw, bh, bgra)) = popup {
+                if let Ok(surf) = ImageSurface::create_for_data(bgra, Format::ARgb32, bw, bh, bw * 4) {
+                    let _ = cr.save();
+                    // The popup buffer is in device pixels; its rect is in view coordinates.
+                    cr.translate(f64::from(px), f64::from(py));
+                    cr.scale(f64::from(pw.max(1)) / f64::from(bw), f64::from(ph.max(1)) / f64::from(bh));
+                    let _ = cr.set_source_surface(&surf, 0.0, 0.0);
+                    let _ = cr.paint();
+                    let _ = cr.restore();
+                }
+            }
         });
 
         let inner = Rc::new(RefCell::new(TabInner {
+            marker,
             drawing: drawing.clone(),
             frame,
             browser,
@@ -345,6 +435,22 @@ impl CefTabView {
                 }
             }
         });
+    }
+
+    /// Runs the JS expression `expr` in the page and reports its value back as a
+    /// `BrowserEvent::ScriptReply { tag, value }` (`value` is JSON; `null` on an exception).
+    /// CEF has no script result callback, so the value comes back as a console message
+    /// that starts with this tab's random marker; the display handler takes it out.
+    pub fn eval_with_reply(&self, tag: &str, expr: &str) {
+        let marker = serde_json::to_string(&format!("{}{tag}:", self.inner.borrow().marker)).unwrap_or_default();
+        let js = format!(
+            "(function(){{var v=null;try{{v=({expr});}}catch(e){{}}var c=console;\
+             if(!/\\[native code\\]/.test(String(c.log))){{try{{var f=document.createElement('iframe');\
+             f.style.display='none';(document.body||document.documentElement).appendChild(f);c=f.contentWindow.console;\
+             setTimeout(function(){{f.remove();}},0);}}catch(e){{}}}}\
+             c.log({marker}+JSON.stringify(v===undefined?null:v));}})();"
+        );
+        self.execute_js(&js);
     }
 
     fn connect_input(drawing: &DrawingArea, vs: &Arc<ClientState>) {
@@ -741,6 +847,8 @@ fn send_key(vs: &ClientState, kv: gdk::Key, hw_code: u32, mods: gdk::ModifierTyp
 }
 
 struct ClientState {
+    /// Start of the console messages that carry `eval_with_reply` results.
+    marker: String,
     frame: Arc<Mutex<FrameBuffer>>,
     browser: Arc<Mutex<usize>>,
     policy: Arc<Mutex<BrowserPolicy>>,
@@ -759,6 +867,7 @@ fn create_client(state: Arc<ClientState>) -> *mut sys::cef_client_t {
             c.get_request_handler = Some(client_get_request);
             c.get_audio_handler = Some(client_get_audio);
             c.get_find_handler = Some(client_get_find);
+            c.get_jsdialog_handler = Some(client_get_jsdialog);
         },
         state,
     )
@@ -772,6 +881,8 @@ unsafe extern "C" fn client_get_render(self_: *mut sys::cef_client_t) -> *mut sy
             h.get_view_rect = Some(render_get_view_rect);
             h.get_screen_info = Some(render_get_screen_info);
             h.on_paint = Some(render_on_paint);
+            h.on_popup_show = Some(render_on_popup_show);
+            h.on_popup_size = Some(render_on_popup_size);
         },
         st,
     )
@@ -797,6 +908,7 @@ unsafe extern "C" fn client_get_display(self_: *mut sys::cef_client_t) -> *mut s
         |h: &mut sys::cef_display_handler_t| {
             h.on_address_change = Some(disp_on_address);
             h.on_title_change = Some(disp_on_title);
+            h.on_console_message = Some(disp_on_console);
         },
         st,
     )
@@ -849,6 +961,53 @@ unsafe extern "C" fn client_get_find(self_: *mut sys::cef_client_t) -> *mut sys:
     )
 }
 
+unsafe extern "C" fn client_get_jsdialog(self_: *mut sys::cef_client_t) -> *mut sys::cef_jsdialog_handler_t {
+    let st: &Arc<ClientState> = CefObject::state_from(self_);
+    let st = Arc::clone(st);
+    CefObject::new(
+        |h: &mut sys::cef_jsdialog_handler_t| {
+            h.on_jsdialog = Some(jsdialog_on_dialog);
+        },
+        st,
+    )
+}
+
+/// Windowless CEF has no dialog UI of its own (it answers "cancel" at once), so page dialogs
+/// go to the GTK window as `BrowserEvent::JsDialog`.
+unsafe extern "C" fn jsdialog_on_dialog(
+    self_: *mut sys::cef_jsdialog_handler_t,
+    _browser: *mut sys::cef_browser_t,
+    origin_url: *const sys::cef_string_t,
+    dialog_type: sys::cef_jsdialog_type_t,
+    message_text: *const sys::cef_string_t,
+    default_prompt_text: *const sys::cef_string_t,
+    callback: *mut sys::cef_jsdialog_callback_t,
+    suppress_message: *mut c_int,
+) -> c_int {
+    if !suppress_message.is_null() {
+        *suppress_message = 0;
+    }
+    if callback.is_null() {
+        return 0;
+    }
+    let kind = match dialog_type {
+        sys::cef_jsdialog_type_t_JSDIALOGTYPE_CONFIRM => JsDialogKind::Confirm,
+        sys::cef_jsdialog_type_t_JSDIALOGTYPE_PROMPT => JsDialogKind::Prompt,
+        _ => JsDialogKind::Alert,
+    };
+    cef_add_ref(callback);
+    let reply = JsDialogReply(Arc::new(JsDialogCallback(Mutex::new(Some(callback as usize)))));
+    let st: &Arc<ClientState> = CefObject::state_from(self_);
+    st.events.lock().unwrap().push(BrowserEvent::JsDialog {
+        kind,
+        origin: read_cef_str(origin_url),
+        message: read_cef_str(message_text),
+        default_text: read_cef_str(default_prompt_text),
+        reply,
+    });
+    1
+}
+
 unsafe extern "C" fn render_get_view_rect(
     self_: *mut sys::cef_render_handler_t,
     _browser: *mut sys::cef_browser_t,
@@ -890,18 +1049,61 @@ unsafe extern "C" fn render_on_paint(
     width: c_int,
     height: c_int,
 ) {
-    if type_ != sys::cef_paint_element_type_t_PET_VIEW || buffer.is_null() || width <= 0 || height <= 0 {
+    if buffer.is_null() || width <= 0 || height <= 0 {
         return;
     }
     let st: &Arc<ClientState> = CefObject::state_from(self_);
     let byte_len = (width as usize) * (height as usize) * 4;
     let slice = std::slice::from_raw_parts(buffer.cast::<u8>(), byte_len);
     let mut fb = st.frame.lock().unwrap();
+    if type_ == sys::cef_paint_element_type_t_PET_POPUP {
+        let p = &mut fb.popup;
+        p.width = width;
+        p.height = height;
+        p.bgra.clear();
+        p.bgra.extend_from_slice(slice);
+        fb.dirty = true;
+        return;
+    }
+    if type_ != sys::cef_paint_element_type_t_PET_VIEW {
+        return;
+    }
     fb.width = width;
     fb.height = height;
     fb.dirty = true;
     fb.bgra.clear();
     fb.bgra.extend_from_slice(slice);
+}
+
+unsafe extern "C" fn render_on_popup_show(
+    self_: *mut sys::cef_render_handler_t,
+    _browser: *mut sys::cef_browser_t,
+    show: c_int,
+) {
+    let st: &Arc<ClientState> = CefObject::state_from(self_);
+    let mut fb = st.frame.lock().unwrap();
+    if show == 0 {
+        // Closed: forget it, so the next one never flashes the old list.
+        fb.popup = PopupLayer::default();
+    } else {
+        fb.popup.visible = true;
+    }
+    fb.dirty = true;
+}
+
+unsafe extern "C" fn render_on_popup_size(
+    self_: *mut sys::cef_render_handler_t,
+    _browser: *mut sys::cef_browser_t,
+    rect: *const sys::cef_rect_t,
+) {
+    if rect.is_null() {
+        return;
+    }
+    let st: &Arc<ClientState> = CefObject::state_from(self_);
+    let r = *rect;
+    let mut fb = st.frame.lock().unwrap();
+    fb.popup.rect = (r.x, r.y, r.width, r.height);
+    fb.dirty = true;
 }
 
 unsafe extern "C" fn life_on_after_created(
@@ -971,6 +1173,50 @@ unsafe extern "C" fn disp_on_title(
     let st: &Arc<ClientState> = CefObject::state_from(self_);
     st.events.lock().unwrap().push(BrowserEvent::TitleChanged(t));
 }
+
+/// A random prefix per tab, so a page cannot forge script replies.
+fn reply_marker() -> String {
+    use std::hash::{BuildHasher, Hasher};
+    let nanos = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_nanos())
+        .unwrap_or_default();
+    let mut out = String::from("\u{1}ulb:");
+    for i in 0..2u8 {
+        let mut h = std::collections::hash_map::RandomState::new().build_hasher();
+        h.write_u128(nanos);
+        h.write_u8(i);
+        out.push_str(&format!("{:016x}", h.finish()));
+    }
+    out.push(':');
+    out
+}
+
+/// Splits `<marker><tag>:<json>` into the tag and the JSON.
+fn parse_reply<'a>(marker: &str, message: &'a str) -> Option<(&'a str, &'a str)> {
+    message.strip_prefix(marker)?.split_once(':')
+}
+
+unsafe extern "C" fn disp_on_console(
+    self_: *mut sys::cef_display_handler_t,
+    _browser: *mut sys::cef_browser_t,
+    _level: sys::cef_log_severity_t,
+    message: *const sys::cef_string_t,
+    _source: *const sys::cef_string_t,
+    _line: c_int,
+) -> c_int {
+    let st: &Arc<ClientState> = CefObject::state_from(self_);
+    let text = read_cef_str(message);
+    let Some((tag, value)) = parse_reply(&st.marker, &text) else {
+        return 0;
+    };
+    st.events.lock().unwrap().push(BrowserEvent::ScriptReply {
+        tag: tag.to_string(),
+        value: value.to_string(),
+    });
+    1
+}
+
 
 unsafe extern "C" fn load_state_change(
     self_: *mut sys::cef_load_handler_t,
@@ -1248,4 +1494,19 @@ unsafe extern "C" fn find_result(
         count,
         active_ordinal: active_match_ordinal,
     });
+}
+
+#[cfg(test)]
+mod reply_tests {
+    use super::{parse_reply, reply_marker};
+
+    #[test]
+    fn replies_need_the_tabs_marker() {
+        let m = reply_marker();
+        assert_ne!(m, reply_marker());
+        let msg = format!("{m}extract:{{\"a\":\"x:y\"}}");
+        assert_eq!(parse_reply(&m, &msg), Some(("extract", "{\"a\":\"x:y\"}")));
+        assert_eq!(parse_reply(&m, "\u{1}ulb:0000:extract:true"), None);
+        assert_eq!(parse_reply(&m, "hello"), None);
+    }
 }

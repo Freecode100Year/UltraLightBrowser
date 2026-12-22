@@ -5,8 +5,8 @@ pub mod scheme;
 pub mod stealth_headers;
 
 pub use app::{shared_rpc_stub, try_execute_subprocess, CefConfig, CefRuntime};
-pub use browser::{BrowserEvent, BrowserPolicy, CefTabView};
-pub use scheme::RpcCallback;
+pub use browser::{BrowserEvent, BrowserPolicy, CefTabView, JsDialogKind, JsDialogReply};
+pub use scheme::{RpcCallback, RpcReply, RpcResponder};
 
 #[cfg(test)]
 mod tests {

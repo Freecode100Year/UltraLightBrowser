@@ -253,5 +253,5 @@ impl Drop for CefRuntime {
 }
 
 pub fn shared_rpc_stub() -> RpcCallback {
-    Arc::new(Mutex::new(Box::new(|_| r#"{"error":"uninitialized"}"#.to_string())))
+    Arc::new(Mutex::new(Box::new(|_| crate::scheme::RpcReply::Now(r#"{"error":"uninitialized"}"#.to_string()))))
 }

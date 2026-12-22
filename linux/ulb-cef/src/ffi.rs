@@ -130,6 +130,7 @@ impl_cef_struct!(
     sys::cef_resource_handler_t,
     sys::cef_audio_handler_t,
     sys::cef_find_handler_t,
+    sys::cef_jsdialog_handler_t,
 );
 
 impl<C: CefStruct + Default, S> CefObject<C, S> {

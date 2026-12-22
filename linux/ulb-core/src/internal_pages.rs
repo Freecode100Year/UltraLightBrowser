@@ -118,6 +118,39 @@ pub fn is_internal_url(url: &str) -> bool {
     lower == "https://ulb.internal" || lower.starts_with(INTERNAL_ORIGIN)
 }
 
+fn asset_text(path: &str) -> &'static str {
+    ASSETS
+        .iter()
+        .find(|a| a.path == path)
+        .and_then(|a| std::str::from_utf8(a.bytes).ok())
+        .unwrap_or("")
+}
+
+/// `(() => { <parts>; <tail> })()`, the same wrapping as the Windows build's `WrapScript`.
+fn wrap_script(parts: &[&str], tail: &str) -> String {
+    let mut js = String::from("(() => {\n");
+    for p in parts {
+        js.push_str(asset_text(p));
+        js.push_str("\n;\n");
+    }
+    js.push_str(tail);
+    js.push_str("\n})()");
+    js
+}
+
+/// Expression that is `true` when the page looks like an article (reader button lit).
+pub fn readerable_script() -> String {
+    wrap_script(
+        &["vendor/Readability-readerable.js"],
+        "try { return document.body ? isProbablyReaderable(document, { minContentLength: 140, minScore: 20 }) : false; } catch (e) { return false; }",
+    )
+}
+
+/// Expression that is the article as a JSON string (`reader-extract.js`), or `null`.
+pub fn extract_script() -> String {
+    wrap_script(&["vendor/Readability.js"], asset_text("reader-extract.js"))
+}
+
 /// Constructs an internal page URL for the given relative page path (e.g. `"start.html"`).
 pub fn internal_url(page: &str) -> String {
     format!("{}{}", INTERNAL_ORIGIN, page.trim_start_matches('/'))
@@ -210,5 +243,7 @@ mod tests {
             assert!(!mime.is_empty());
         }
         assert!(lookup_asset("https://ulb.internal/nonexistent.js").is_none());
+        assert!(readerable_script().contains("isProbablyReaderable"));
+        assert!(extract_script().contains("new Readability(doc"));
     }
 }

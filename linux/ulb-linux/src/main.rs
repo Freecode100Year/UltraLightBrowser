@@ -7,6 +7,7 @@ mod session;
 mod window;
 
 use gtk4::prelude::*;
+use gtk4::gio::ApplicationFlags;
 use gtk4::Application;
 use session::{
     resolve_config_dir, resolve_data_dir, resolve_runtime_dir, try_send_open, SessionDir,
@@ -102,6 +103,10 @@ fn main() {
         } else {
             "com.ultralight.browser"
         })
+        // Single instance is handled by our own socket (`try_send_open` above). GTK's
+        // D-Bus uniqueness would forward `--private` to the running process, which then
+        // opened a second, non-private window there and wiped its live session folder.
+        .flags(ApplicationFlags::NON_UNIQUE)
         .build();
 
     let paths = AppPaths {
@@ -112,6 +117,12 @@ fn main() {
 
     let urls_ref = std::cell::RefCell::new(Some(urls));
     app.connect_activate(move |app| {
+        // The browser builds its window once per process; a repeated activation only
+        // brings that window forward.
+        if let Some(win) = app.active_window() {
+            win.present();
+            return;
+        }
         let Ok(session) = SessionDir::create(runtime_root.clone()) else {
             eprintln!("Failed to create runtime session directory");
             return;
