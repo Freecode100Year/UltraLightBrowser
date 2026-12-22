@@ -56,6 +56,8 @@ pub enum BrowserEvent {
         default_text: String,
         reply: JsDialogReply,
     },
+    /// The value of a script started with `CefTabView::eval_with_reply`, as JSON text.
+    ScriptReply { tag: String, value: String },
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -128,6 +130,7 @@ struct PopupLayer {
 }
 
 struct TabInner {
+    marker: String,
     drawing: DrawingArea,
     frame: Arc<Mutex<FrameBuffer>>,
     browser: Arc<Mutex<usize>>,
@@ -158,7 +161,9 @@ impl CefTabView {
             .can_focus(true)
             .build();
 
+        let marker = reply_marker();
         let view_state = Arc::new(ClientState {
+            marker: marker.clone(),
             frame: Arc::clone(&frame),
             browser: Arc::clone(&browser),
             policy: Arc::clone(&policy),
@@ -254,6 +259,7 @@ impl CefTabView {
         });
 
         let inner = Rc::new(RefCell::new(TabInner {
+            marker,
             drawing: drawing.clone(),
             frame,
             browser,
@@ -429,6 +435,22 @@ impl CefTabView {
                 }
             }
         });
+    }
+
+    /// Runs the JS expression `expr` in the page and reports its value back as a
+    /// `BrowserEvent::ScriptReply { tag, value }` (`value` is JSON; `null` on an exception).
+    /// CEF has no script result callback, so the value comes back as a console message
+    /// that starts with this tab's random marker; the display handler takes it out.
+    pub fn eval_with_reply(&self, tag: &str, expr: &str) {
+        let marker = serde_json::to_string(&format!("{}{tag}:", self.inner.borrow().marker)).unwrap_or_default();
+        let js = format!(
+            "(function(){{var v=null;try{{v=({expr});}}catch(e){{}}var c=console;\
+             if(!/\\[native code\\]/.test(String(c.log))){{try{{var f=document.createElement('iframe');\
+             f.style.display='none';(document.body||document.documentElement).appendChild(f);c=f.contentWindow.console;\
+             setTimeout(function(){{f.remove();}},0);}}catch(e){{}}}}\
+             c.log({marker}+JSON.stringify(v===undefined?null:v));}})();"
+        );
+        self.execute_js(&js);
     }
 
     fn connect_input(drawing: &DrawingArea, vs: &Arc<ClientState>) {
@@ -825,6 +847,8 @@ fn send_key(vs: &ClientState, kv: gdk::Key, hw_code: u32, mods: gdk::ModifierTyp
 }
 
 struct ClientState {
+    /// Start of the console messages that carry `eval_with_reply` results.
+    marker: String,
     frame: Arc<Mutex<FrameBuffer>>,
     browser: Arc<Mutex<usize>>,
     policy: Arc<Mutex<BrowserPolicy>>,
@@ -884,6 +908,7 @@ unsafe extern "C" fn client_get_display(self_: *mut sys::cef_client_t) -> *mut s
         |h: &mut sys::cef_display_handler_t| {
             h.on_address_change = Some(disp_on_address);
             h.on_title_change = Some(disp_on_title);
+            h.on_console_message = Some(disp_on_console);
         },
         st,
     )
@@ -1148,6 +1173,50 @@ unsafe extern "C" fn disp_on_title(
     let st: &Arc<ClientState> = CefObject::state_from(self_);
     st.events.lock().unwrap().push(BrowserEvent::TitleChanged(t));
 }
+
+/// A random prefix per tab, so a page cannot forge script replies.
+fn reply_marker() -> String {
+    use std::hash::{BuildHasher, Hasher};
+    let nanos = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_nanos())
+        .unwrap_or_default();
+    let mut out = String::from("\u{1}ulb:");
+    for i in 0..2u8 {
+        let mut h = std::collections::hash_map::RandomState::new().build_hasher();
+        h.write_u128(nanos);
+        h.write_u8(i);
+        out.push_str(&format!("{:016x}", h.finish()));
+    }
+    out.push(':');
+    out
+}
+
+/// Splits `<marker><tag>:<json>` into the tag and the JSON.
+fn parse_reply<'a>(marker: &str, message: &'a str) -> Option<(&'a str, &'a str)> {
+    message.strip_prefix(marker)?.split_once(':')
+}
+
+unsafe extern "C" fn disp_on_console(
+    self_: *mut sys::cef_display_handler_t,
+    _browser: *mut sys::cef_browser_t,
+    _level: sys::cef_log_severity_t,
+    message: *const sys::cef_string_t,
+    _source: *const sys::cef_string_t,
+    _line: c_int,
+) -> c_int {
+    let st: &Arc<ClientState> = CefObject::state_from(self_);
+    let text = read_cef_str(message);
+    let Some((tag, value)) = parse_reply(&st.marker, &text) else {
+        return 0;
+    };
+    st.events.lock().unwrap().push(BrowserEvent::ScriptReply {
+        tag: tag.to_string(),
+        value: value.to_string(),
+    });
+    1
+}
+
 
 unsafe extern "C" fn load_state_change(
     self_: *mut sys::cef_load_handler_t,
@@ -1425,4 +1494,19 @@ unsafe extern "C" fn find_result(
         count,
         active_ordinal: active_match_ordinal,
     });
+}
+
+#[cfg(test)]
+mod reply_tests {
+    use super::{parse_reply, reply_marker};
+
+    #[test]
+    fn replies_need_the_tabs_marker() {
+        let m = reply_marker();
+        assert_ne!(m, reply_marker());
+        let msg = format!("{m}extract:{{\"a\":\"x:y\"}}");
+        assert_eq!(parse_reply(&m, &msg), Some(("extract", "{\"a\":\"x:y\"}")));
+        assert_eq!(parse_reply(&m, "\u{1}ulb:0000:extract:true"), None);
+        assert_eq!(parse_reply(&m, "hello"), None);
+    }
 }

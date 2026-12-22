@@ -20,16 +20,34 @@ pub struct TabView {
     pub muted: bool,
     pub active: bool,
     pub reader_source: String,
+    pub suspended: bool,
+    /// `data:` URL of the site icon, when the page has one.
+    pub favicon: Option<String>,
 }
 
-/// Active reader article state passed when the current tab is `reader.html`.
+/// Articles taken out of pages for the reader, keyed by the `reader.html#<key>` they open in.
+/// The newest 30 are kept, like the Windows build.
 #[derive(Debug, Clone, Default)]
-pub struct ReaderView {
-    pub title: String,
-    pub byline: String,
-    pub site_name: String,
-    pub url: String,
-    pub html: String,
+pub struct ArticleStore {
+    items: std::collections::VecDeque<(String, String)>,
+    counter: u64,
+}
+
+impl ArticleStore {
+    /// Keeps `article_json` (the object `reader-extract.js` returns) and gives its key.
+    pub fn store(&mut self, article_json: String) -> String {
+        self.counter += 1;
+        let key = format!("a{}-{}", self.counter, now_epoch_ms().rem_euclid(100_000));
+        self.items.push_back((key.clone(), article_json));
+        while self.items.len() > 30 {
+            self.items.pop_front();
+        }
+        key
+    }
+
+    pub fn get(&self, key: &str) -> Option<&str> {
+        self.items.iter().find(|(k, _)| k == key).map(|(_, v)| v.as_str())
+    }
 }
 
 /// Host side effects emitted by a UI RPC command for the shell/runtime to execute.
@@ -69,6 +87,10 @@ pub enum Deferred {
     PickExtension { folder: bool },
     /// Ask for a user script file, then install it or ask the page for its sites.
     PickScriptFile,
+    /// Ask for a bookmarks HTML file and import it; answers `{ count }` (-1 when cancelled).
+    ImportBookmarks,
+    /// Ask where to save the bookmarks HTML file; answers `{ saved }`.
+    ExportBookmarks,
 }
 
 /// Result of dispatching one JSON RPC message from an internal `ulb.internal` page.
@@ -99,7 +121,9 @@ pub struct BridgeContext<'a> {
     pub scripts: &'a mut UserScriptStore,
     pub warp: &'a WarpStatus,
     pub tabs: &'a [TabView],
-    pub reader: Option<&'a ReaderView>,
+    pub articles: &'a ArticleStore,
+    /// Local midnight today, in epoch milliseconds (for "clear today's history").
+    pub local_midnight_ms: i64,
     pub private_mode: bool,
     pub active_tab_id: u64,
     pub total_blocked_ads: u64,
@@ -395,6 +419,49 @@ fn apply_setting(s: &mut AppSettings, key: &str, v: &Value, fx: &mut Vec<SideEff
 }
 
 /// Handles one JSON RPC request from an internal `ulb.internal` page (`{id, cmd, args}`).
+fn bookmark_json(b: &crate::library::Bookmark) -> Value {
+    json!({ "id": b.id, "title": b.title, "url": b.url, "folder": b.folder })
+}
+
+/// The open tabs as the pages expect them (Windows `TabsJson`): an array of
+/// `{ id, title, url, active, audio, muted, suspended, favicon[, thumb] }`.
+pub fn tabs_json(ctx: &BridgeContext<'_>, with_thumbs: bool) -> Value {
+    tabs_list_json(ctx.tabs, ctx.active_tab_id, with_thumbs)
+}
+
+/// `tabs_json` without a bridge context, for the "tabs" event pushed to the sidebar.
+pub fn tabs_list_json(tabs: &[TabView], active_tab_id: u64, with_thumbs: bool) -> Value {
+    Value::Array(
+        tabs
+            .iter()
+            .map(|t| {
+                let is_start = is_internal_url(&t.url) && page_name(&t.url).as_deref() == Some("start.html");
+                let url = if !t.reader_source.is_empty() {
+                    t.reader_source.as_str()
+                } else if is_start {
+                    ""
+                } else {
+                    t.url.as_str()
+                };
+                let mut tab = json!({
+                    "id": t.id,
+                    "title": t.title,
+                    "url": url,
+                    "active": t.id == active_tab_id,
+                    "audio": t.audio,
+                    "muted": t.muted,
+                    "suspended": t.suspended,
+                    "favicon": t.favicon,
+                });
+                if with_thumbs {
+                    tab["thumb"] = Value::Null;
+                }
+                tab
+            })
+            .collect(),
+    )
+}
+
 pub fn dispatch_rpc(ctx: &mut BridgeContext<'_>, raw_json: &str) -> Option<RpcOutcome> {
     let msg: Value = serde_json::from_str(raw_json).ok()?;
     let id = msg.get("id")?.clone();
@@ -408,14 +475,15 @@ pub fn dispatch_rpc(ctx: &mut BridgeContext<'_>, raw_json: &str) -> Option<RpcOu
                 .library
                 .bookmarks_in(FAVORITES_FOLDER)
                 .into_iter()
-                .map(|b| json!({ "id": b.id, "title": b.title, "url": b.url }))
+                .map(bookmark_json)
                 .collect();
             let reading: Vec<Value> = ctx
                 .library
                 .reading_list()
                 .iter()
-                .take(8)
-                .map(|r| json!({ "id": r.id, "title": r.title, "url": r.url, "read": r.read, "added": r.added }))
+                .filter(|r| !r.read)
+                .take(3)
+                .map(|r| json!({ "id": r.id, "title": r.title, "url": r.url }))
                 .collect();
             json!({
                 "favorites": favs,
@@ -443,14 +511,15 @@ pub fn dispatch_rpc(ctx: &mut BridgeContext<'_>, raw_json: &str) -> Option<RpcOu
             })
         }
         "getHistory" => {
-            let q = str_arg(&args, "query");
+            let q = str_arg(&args, "q");
+            let limit = args.get("limit").and_then(|v| v.as_u64()).map_or(500, |n| n.min(5000) as usize);
             let items: Vec<Value> = ctx
                 .library
-                .query_history(&q, 500)
+                .query_history(&q, limit)
                 .into_iter()
                 .map(|h| json!({ "url": h.url, "title": h.title, "last": h.last, "visits": h.visits }))
                 .collect();
-            json!({ "items": items })
+            json!({ "enabled": ctx.config.settings.save_history && !ctx.private_mode, "items": items })
         }
         "deleteHistory" => {
             ctx.library.remove_history(&str_arg(&args, "url"));
@@ -458,11 +527,11 @@ pub fn dispatch_rpc(ctx: &mut BridgeContext<'_>, raw_json: &str) -> Option<RpcOu
             json!({ "ok": true })
         }
         "clearHistory" => {
-            let minutes = args.get("minutes").and_then(|v| v.as_i64()).unwrap_or(0);
-            let since = if minutes > 0 {
-                now_epoch_ms().saturating_sub(minutes * 60_000)
-            } else {
-                0
+            let since = match str_arg(&args, "range").as_str() {
+                "hour" => now_epoch_ms() - 3_600_000,
+                "today" => ctx.local_midnight_ms,
+                "twodays" => ctx.local_midnight_ms - 86_400_000,
+                _ => 0,
             };
             ctx.library.clear_history(since);
             fx.push(SideEffect::SaveLibrary);
@@ -475,19 +544,8 @@ pub fn dispatch_rpc(ctx: &mut BridgeContext<'_>, raw_json: &str) -> Option<RpcOu
                 .iter()
                 .map(|f| Value::String(f.clone()))
                 .collect();
-            let items: Vec<Value> = ctx
-                .library
-                .bookmarks()
-                .iter()
-                .map(|b| json!({ "id": b.id, "title": b.title, "url": b.url, "folder": b.folder, "added": b.added }))
-                .collect();
-            let reading: Vec<Value> = ctx
-                .library
-                .reading_list()
-                .iter()
-                .map(|r| json!({ "id": r.id, "title": r.title, "url": r.url, "added": r.added, "read": r.read }))
-                .collect();
-            json!({ "folders": folders, "items": items, "reading": reading })
+            let bookmarks: Vec<Value> = ctx.library.bookmarks().iter().map(bookmark_json).collect();
+            json!({ "folders": folders, "bookmarks": bookmarks })
         }
         "addBookmark" => {
             let folder = str_arg(&args, "folder");
@@ -518,7 +576,7 @@ pub fn dispatch_rpc(ctx: &mut BridgeContext<'_>, raw_json: &str) -> Option<RpcOu
         }
         "moveBookmark" => {
             ctx.library
-                .move_bookmark(&str_arg(&args, "id"), &str_arg(&args, "beforeId"));
+                .move_bookmark(&str_arg(&args, "id"), &str_arg(&args, "before"));
             fx.push(SideEffect::SaveLibrary);
             json!({ "ok": true })
         }
@@ -542,6 +600,12 @@ pub fn dispatch_rpc(ctx: &mut BridgeContext<'_>, raw_json: &str) -> Option<RpcOu
             ctx.library.remove_folder(&str_arg(&args, "name"));
             fx.push(SideEffect::SaveLibrary);
             json!({ "ok": true })
+        }
+        "importBookmarks" => {
+            return Some(deferred_response(&id, Deferred::ImportBookmarks, Vec::new()));
+        }
+        "exportBookmarks" => {
+            return Some(deferred_response(&id, Deferred::ExportBookmarks, Vec::new()));
         }
         "removeReading" => {
             ctx.library.remove_reading(&str_arg(&args, "id"));
@@ -757,33 +821,7 @@ pub fn dispatch_rpc(ctx: &mut BridgeContext<'_>, raw_json: &str) -> Option<RpcOu
             fx.push(SideEffect::SyncAdblock);
             json!({ "ok": true })
         }
-        "getTabs" => {
-            let list: Vec<Value> = ctx
-                .tabs
-                .iter()
-                .map(|t| {
-                    let is_start = is_internal_url(&t.url)
-                        && page_name(&t.url).as_deref() == Some("start.html");
-                    let url = if t.reader_source.is_empty() {
-                        &t.url
-                    } else {
-                        &t.reader_source
-                    };
-                    let dom = if is_start { String::new() } else { domain_of(url) };
-                    json!({
-                        "id": t.id,
-                        "title": if t.title.is_empty() { "新标签页" } else { &t.title },
-                        "url": if is_start { "" } else { url },
-                        "domain": dom,
-                        "active": t.id == ctx.active_tab_id,
-                        "loading": t.loading,
-                        "audio": t.audio,
-                        "muted": t.muted,
-                    })
-                })
-                .collect();
-            json!({ "tabs": list, "private": ctx.private_mode })
-        }
+        "getTabs" => tabs_json(ctx, true),
         "activateTab" => {
             fx.push(SideEffect::ActivateTab(args.get("id").and_then(|v| v.as_u64()).unwrap_or(0)));
             json!({ "ok": true })
@@ -807,18 +845,8 @@ pub fn dispatch_rpc(ctx: &mut BridgeContext<'_>, raw_json: &str) -> Option<RpcOu
                 .iter()
                 .map(|g| json!({ "id": g.id, "name": g.name, "count": g.tabs.len() }))
                 .collect();
-            let favorites: Vec<Value> = ctx
-                .library
-                .bookmarks_in(FAVORITES_FOLDER)
-                .into_iter()
-                .map(|b| json!({ "id": b.id, "title": b.title, "url": b.url }))
-                .collect();
-            let bookmarks: Vec<Value> = ctx
-                .library
-                .bookmarks_in(BOOKMARKS_FOLDER)
-                .into_iter()
-                .map(|b| json!({ "id": b.id, "title": b.title, "url": b.url }))
-                .collect();
+            let folders: Vec<Value> = ctx.library.folders().iter().map(|f| json!(f)).collect();
+            let bookmarks: Vec<Value> = ctx.library.bookmarks().iter().map(bookmark_json).collect();
             let reading: Vec<Value> = ctx
                 .library
                 .reading_list()
@@ -826,10 +854,12 @@ pub fn dispatch_rpc(ctx: &mut BridgeContext<'_>, raw_json: &str) -> Option<RpcOu
                 .map(|r| json!({ "id": r.id, "title": r.title, "url": r.url, "read": r.read }))
                 .collect();
             json!({
+                "tabs": tabs_json(ctx, false),
                 "groups": groups,
-                "favorites": favorites,
+                "folders": folders,
                 "bookmarks": bookmarks,
                 "reading": reading,
+                "private": ctx.private_mode,
             })
         }
         "saveGroup" => {
@@ -871,7 +901,14 @@ pub fn dispatch_rpc(ctx: &mut BridgeContext<'_>, raw_json: &str) -> Option<RpcOu
         }
         "open" => {
             let url = str_arg(&args, "url");
-            if !url.is_empty() {
+            let allowed = Library::is_web_url(&url)
+                || url.starts_with("about:")
+                || url.starts_with("file:")
+                || is_internal_url(&url);
+            if !allowed {
+                return Some(err_response(&id, "unsupported url"));
+            }
+            {
                 fx.push(SideEffect::OpenUrl {
                     url,
                     new_tab: bool_arg(&args, "newTab", false),
@@ -885,31 +922,35 @@ pub fn dispatch_rpc(ctx: &mut BridgeContext<'_>, raw_json: &str) -> Option<RpcOu
             json!({ "ok": true })
         }
         "getArticle" => {
-            let article = ctx.reader.cloned().unwrap_or_default();
-            json!({
-                "title": article.title,
-                "byline": article.byline,
-                "siteName": article.site_name,
-                "url": article.url,
-                "domain": domain_of(&article.url),
-                "html": article.html,
-                "theme": ctx.config.settings.reader_theme,
-                "font": ctx.config.settings.reader_font,
-                "fontSize": ctx.config.settings.reader_font_size,
-            })
+            let parsed = ctx
+                .articles
+                .get(&str_arg(&args, "key"))
+                .and_then(|a| serde_json::from_str::<Value>(a).ok());
+            match parsed {
+                Some(Value::Object(mut article)) => {
+                    let st = &ctx.config.settings;
+                    article.insert(
+                        "prefs".to_string(),
+                        json!({ "theme": st.reader_theme, "font": st.reader_font, "size": st.reader_font_size }),
+                    );
+                    Value::Object(article)
+                }
+                _ => Value::Null,
+            }
         }
         "setReaderPrefs" => {
-            if let Some(theme) = args.get("theme").and_then(|v| v.as_str()) {
-                let _ = apply_setting(&mut ctx.config.settings, "readerTheme", &json!(theme), &mut fx);
+            let st = &mut ctx.config.settings;
+            if let Some(theme) = args.get("theme") {
+                let _ = apply_setting(st, "readerTheme", theme, &mut fx);
             }
-            if let Some(font) = args.get("font").and_then(|v| v.as_str()) {
-                let _ = apply_setting(&mut ctx.config.settings, "readerFont", &json!(font), &mut fx);
+            if let Some(font) = args.get("font") {
+                let _ = apply_setting(st, "readerFont", font, &mut fx);
             }
-            if let Some(size) = args.get("fontSize").and_then(|v| v.as_i64()) {
-                let _ = apply_setting(&mut ctx.config.settings, "readerFontSize", &json!(size), &mut fx);
+            if let Some(size) = args.get("size") {
+                let _ = apply_setting(st, "readerFontSize", size, &mut fx);
             }
             fx.push(SideEffect::SaveConfig);
-            json!({ "ok": true })
+            json!(true)
         }
         "exitReader" => {
             fx.push(SideEffect::ExitReader);
@@ -952,6 +993,8 @@ mod tests {
             muted: false,
             active: true,
             reader_source: String::new(),
+            suspended: false,
+            favicon: None,
         }];
 
         let mut ctx = BridgeContext {
@@ -962,7 +1005,8 @@ mod tests {
             scripts: &mut scripts,
             warp: &warp,
             tabs: &tabs,
-            reader: None,
+            articles: &ArticleStore::default(),
+            local_midnight_ms: 0,
             private_mode: false,
             active_tab_id: 42,
             total_blocked_ads: 128,
@@ -987,7 +1031,7 @@ mod tests {
 
         let tabs_res = dispatch_rpc(&mut ctx, r#"{"id":3,"cmd":"getTabs","args":{}}"#).unwrap();
         let tv: Value = serde_json::from_str(&tabs_res.response_json).unwrap();
-        assert_eq!(tv["result"]["tabs"][0]["domain"], "example.com");
+        assert_eq!(tv["result"][0]["url"], "https://example.com/news");
 
         let start = dispatch_rpc(&mut ctx, r#"{"id":4,"cmd":"getStart","args":{}}"#).unwrap();
         let sv: Value = serde_json::from_str(&start.response_json).unwrap();
@@ -1025,7 +1069,8 @@ mod tests {
             scripts: &mut scripts,
             warp: &warp,
             tabs: &[],
-            reader: None,
+            articles: &ArticleStore::default(),
+            local_midnight_ms: 0,
             private_mode: false,
             active_tab_id: 0,
             total_blocked_ads: 0,
@@ -1107,6 +1152,126 @@ mod tests {
         assert_eq!(reloaded.scripts().len(), 1);
         let (v, _) = call(&mut ctx, json!({"id": 17, "cmd": "getScripts"}));
         assert_eq!(v["result"][0]["sites"][0], "*://*/*");
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// History, bookmarks, sidebar, tab overview, start page and reader (ui/*.js) read these
+    /// shapes and argument names, the same as the Windows build's MainWindowPages.cpp.
+    #[test]
+    fn library_pages_contract() {
+        let dir = temp_root("library-pages");
+        let mut config = ConfigStore::new(dir.join("config.json"));
+        let mut library = Library::new(dir.join("library.json"));
+        let mut lines = LineStore::new();
+        let mut extensions = ExtensionsStore::new(&dir);
+        let mut scripts = UserScriptStore::new(dir.join("scripts"), "1.0.0");
+        let warp = WarpStatus::default();
+        let tabs = vec![
+            TabView {
+                id: 1,
+                title: "首页".to_string(),
+                url: "https://ulb.internal/start.html".to_string(),
+                loading: false,
+                audio: false,
+                muted: false,
+                active: false,
+                reader_source: String::new(),
+                suspended: false,
+                favicon: None,
+            },
+            TabView {
+                id: 2,
+                title: "Story".to_string(),
+                url: "https://ulb.internal/reader.html#a1".to_string(),
+                loading: false,
+                audio: false,
+                muted: false,
+                active: true,
+                reader_source: "https://news.example/story".to_string(),
+                suspended: false,
+                favicon: Some("data:image/png;base64,AA==".to_string()),
+            },
+        ];
+        let mut articles = ArticleStore::default();
+        let key = articles.store(r#"{"title":"Story","content":"<p>Hi</p>","url":"https://news.example/story"}"#.to_string());
+        library.record_visit("https://old.example/", "Old", 1_000);
+        library.record_visit("https://new.example/", "New", 5_000_000);
+        let mut ctx = BridgeContext {
+            config: &mut config,
+            library: &mut library,
+            lines: &mut lines,
+            extensions: &mut extensions,
+            scripts: &mut scripts,
+            warp: &warp,
+            tabs: &tabs,
+            articles: &articles,
+            local_midnight_ms: 4_000_000,
+            private_mode: false,
+            active_tab_id: 2,
+            total_blocked_ads: 0,
+        };
+
+        // history.js: getHistory { q, limit } -> { enabled, items }; clearHistory { range }.
+        let (v, _) = call(&mut ctx, json!({"id": 1, "cmd": "getHistory", "args": {"q": "new", "limit": 1000}}));
+        assert_eq!(v["result"]["enabled"], true);
+        assert_eq!(v["result"]["items"].as_array().unwrap().len(), 1);
+        call(&mut ctx, json!({"id": 2, "cmd": "clearHistory", "args": {"range": "today"}}));
+        let (v, _) = call(&mut ctx, json!({"id": 3, "cmd": "getHistory", "args": {"q": ""}}));
+        assert_eq!(v["result"]["items"][0]["url"], "https://old.example/");
+
+        // bookmarks.js: getBookmarks -> { folders, bookmarks }; moveBookmark { id, before }.
+        let (a, _) = call(&mut ctx, json!({"id": 4, "cmd": "addBookmark", "args": {"title": "A", "url": "https://a.example/", "folder": "个人收藏"}}));
+        let (b, _) = call(&mut ctx, json!({"id": 5, "cmd": "addBookmark", "args": {"title": "B", "url": "https://b.example/", "folder": "个人收藏"}}));
+        let (v, _) = call(&mut ctx, json!({"id": 6, "cmd": "getBookmarks"}));
+        assert!(v["result"]["folders"].as_array().unwrap().contains(&json!("个人收藏")));
+        assert_eq!(v["result"]["bookmarks"][0]["folder"], "个人收藏");
+        call(&mut ctx, json!({"id": 7, "cmd": "moveBookmark", "args": {"id": b["result"]["id"], "before": a["result"]["id"]}}));
+        let (v, _) = call(&mut ctx, json!({"id": 8, "cmd": "getBookmarks"}));
+        assert_eq!(v["result"]["bookmarks"][0]["title"], "B");
+        let (_, out) = call(&mut ctx, json!({"id": 9, "cmd": "importBookmarks"}));
+        assert_eq!(out.deferred.unwrap().1, Deferred::ImportBookmarks);
+        let (_, out) = call(&mut ctx, json!({"id": 10, "cmd": "exportBookmarks"}));
+        assert_eq!(out.deferred.unwrap().1, Deferred::ExportBookmarks);
+
+        // overview.js: getTabs is the bare array; the start page shows no address, the reader its article's.
+        let (v, _) = call(&mut ctx, json!({"id": 11, "cmd": "getTabs"}));
+        let list = v["result"].as_array().unwrap();
+        assert_eq!(list[0]["url"], "");
+        assert_eq!(list[1]["url"], "https://news.example/story");
+        assert_eq!(list[1]["active"], true);
+        assert!(list[1]["favicon"].is_string());
+        assert!(list[1].get("thumb").is_some());
+
+        // sidebar.js: getSidebar -> { tabs, groups, folders, bookmarks, reading, private }.
+        let (v, _) = call(&mut ctx, json!({"id": 12, "cmd": "getSidebar"}));
+        let r = &v["result"];
+        assert_eq!(r["tabs"].as_array().unwrap().len(), 2);
+        assert!(r["tabs"][0].get("thumb").is_none());
+        assert!(r["groups"].is_array() && r["folders"].is_array() && r["reading"].is_array());
+        assert_eq!(r["bookmarks"].as_array().unwrap().len(), 2);
+        assert_eq!(r["private"], false);
+
+        // start.js: unread reading items only.
+        ctx.library.add_reading("R1", "https://r1.example/", 1);
+        let rid = ctx.library.add_reading("R2", "https://r2.example/", 2);
+        ctx.library.set_read(&rid, true);
+        let (v, _) = call(&mut ctx, json!({"id": 13, "cmd": "getStart"}));
+        assert_eq!(v["result"]["reading"].as_array().unwrap().len(), 1);
+        assert_eq!(v["result"]["favorites"].as_array().unwrap().len(), 2);
+
+        // reader.js: getArticle { key } -> the article plus prefs { theme, font, size }.
+        let (v, _) = call(&mut ctx, json!({"id": 14, "cmd": "getArticle", "args": {"key": key}}));
+        assert_eq!(v["result"]["content"], "<p>Hi</p>");
+        assert_eq!(v["result"]["prefs"]["size"], 19);
+        let (v, _) = call(&mut ctx, json!({"id": 15, "cmd": "getArticle", "args": {"key": "nope"}}));
+        assert!(v["result"].is_null());
+        call(&mut ctx, json!({"id": 16, "cmd": "setReaderPrefs", "args": {"theme": "dark", "font": "sans", "size": 23}}));
+        assert_eq!(ctx.config.settings.reader_theme, "dark");
+        assert_eq!(ctx.config.settings.reader_font_size, 23);
+
+        let (v, _) = call(&mut ctx, json!({"id": 17, "cmd": "open", "args": {"url": "javascript:alert(1)"}}));
+        assert!(v["error"].is_string());
 
         let _ = std::fs::remove_dir_all(&dir);
     }

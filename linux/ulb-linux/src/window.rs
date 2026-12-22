@@ -28,15 +28,15 @@ use ulb_core::audio_dsp::{build_audio_dsp_script, build_audio_update_script};
 use ulb_core::config::{ConfigStore, DEFAULT_HOME_URL};
 use ulb_core::extension_pkg::{find_recommended_extension, store_download_url};
 use ulb_core::extensions_store::ExtensionsStore;
-use ulb_core::internal_pages::internal_url;
+use ulb_core::internal_pages::{extract_script, internal_url, is_internal_url, page_name, readerable_script};
 use ulb_core::library::{Library, BOOKMARKS_FOLDER, FAVORITES_FOLDER};
 use ulb_core::line_store::LineStore;
 use ulb_core::omarchy_theme::{
     read_theme_generation_token, ToolbarPalette,
 };
 use ulb_core::ui_bridge::{
-    dispatch_rpc, recommended_staging_file, reply_err, reply_ok, BridgeContext, Deferred,
-    SideEffect, TabView,
+    dispatch_rpc, recommended_staging_file, reply_err, reply_ok, tabs_list_json, ArticleStore,
+    BridgeContext, Deferred, SideEffect, TabView,
 };
 use ulb_core::user_agent::build_macos_edge_user_agent;
 use ulb_core::user_scripts::{parse_meta, UserScriptStore};
@@ -71,6 +71,8 @@ struct HostStores {
     pending_fx: Vec<SideEffect>,
     /// Page requests waiting for the GTK main thread (file choosers), answered by `responder`.
     pending_ui: Vec<(Value, Deferred, RpcResponder)>,
+    /// Articles taken out of pages for `reader.html#<key>`.
+    articles: ArticleStore,
 }
 
 impl HostStores {
@@ -155,6 +157,8 @@ impl AppState {
                 muted: t.state.muted,
                 active: t.state.id == self.active_id,
                 reader_source: t.state.reader_source.clone(),
+                suspended: false,
+                favicon: None,
             })
             .collect();
     }
@@ -274,6 +278,8 @@ pub struct BrowserWindow {
     find_status: Label,
     sidebar_panel: GtkBox,
     sidebar_engine: RefCell<Option<Box<dyn WebEngine>>>,
+    /// The last "tabs" event sent to the sidebar, so it is sent only on a change.
+    sidebar_tabs_sent: RefCell<String>,
     content_stack: Stack,
     toast_label: Label,
     menu_popover: PopoverMenu,
@@ -349,10 +355,29 @@ fn import_script_file(stores: &Arc<Mutex<HostStores>>, id: &Value, path: &std::p
     reply_ok(id, json!({ "installed": shown, "ignored": meta.ignored }))
 }
 
+/// Local midnight today in epoch milliseconds ("clear today's history").
+fn local_midnight_ms() -> i64 {
+    glib::DateTime::now_local()
+        .and_then(|now| {
+            glib::DateTime::new(&now.timezone(), now.year(), now.month(), now.day_of_month(), 0, 0, 0.0)
+        })
+        .map(|d| d.to_unix() * 1000)
+        .unwrap_or(0)
+}
+
+/// Script that hands `{ event, data }` to an internal page's bridge listeners.
+fn host_event_js(event: &str, data_json: &str) -> String {
+    let ev = serde_json::to_string(event).unwrap_or_default();
+    format!("window.__ulbHostEvent && window.__ulbHostEvent({{\"event\":{ev},\"data\":{data_json}}});")
+}
+
 /// Starts work a page request could not finish under the store lock. File choosers wait for
 /// the GTK main thread; everything else runs `ulb-warp` on a helper thread.
 fn start_deferred(stores: Arc<Mutex<HostStores>>, id: Value, work: Deferred, responder: RpcResponder) {
-    if matches!(work, Deferred::PickExtension { .. } | Deferred::PickScriptFile) {
+    if matches!(
+        work,
+        Deferred::PickExtension { .. } | Deferred::PickScriptFile | Deferred::ImportBookmarks | Deferred::ExportBookmarks
+    ) {
         stores.lock().unwrap().pending_ui.push((id, work, responder));
         return;
     }
@@ -453,7 +478,10 @@ fn run_deferred(stores: &Arc<Mutex<HostStores>>, work: &Deferred) -> Result<Valu
                 .map_err(|e| format!("下载失败：{e}"))?;
             Ok(json!(true))
         }
-        Deferred::PickExtension { .. } | Deferred::PickScriptFile => Err("内部错误".to_string()),
+        Deferred::PickExtension { .. }
+        | Deferred::PickScriptFile
+        | Deferred::ImportBookmarks
+        | Deferred::ExportBookmarks => Err("内部错误".to_string()),
     }
 }
 
@@ -512,6 +540,7 @@ pub fn run_browser(
         rpc_calls: 0,
         pending_fx: Vec::new(),
         pending_ui: Vec::new(),
+        articles: ArticleStore::default(),
     };
 
     let init_policy = host_stores.build_policy(false);
@@ -546,7 +575,8 @@ pub fn run_browser(
             scripts: &mut st_ptr.scripts,
             warp: &st_ptr.warp_status,
             tabs: &st_ptr.tabs_view,
-            reader: None,
+            articles: &st_ptr.articles,
+            local_midnight_ms: local_midnight_ms(),
             private_mode: private,
             active_tab_id: active_id,
             total_blocked_ads: blocked,
@@ -720,6 +750,9 @@ pub fn run_browser(
     let sidebar_panel = GtkBox::builder()
         .orientation(Orientation::Vertical)
         .width_request(260)
+        // Fixed width: the web view inside expands, which would otherwise make the
+        // panel take half the window.
+        .hexpand(false)
         .visible(false)
         .build();
     content_row.append(&sidebar_panel);
@@ -752,6 +785,7 @@ pub fn run_browser(
         find_status,
         sidebar_panel,
         sidebar_engine: RefCell::new(None),
+        sidebar_tabs_sent: RefCell::new(String::new()),
         content_stack,
         toast_label,
         menu_popover,
@@ -936,6 +970,7 @@ impl BrowserWindow {
 
         let mut popups = Vec::new();
         let mut dialogs = Vec::new();
+        let mut articles: Vec<(u64, String)> = Vec::new();
         let mut blocked_count = 0u64;
         let mut find_upd = None;
         let mut need_redraw = false;
@@ -973,11 +1008,18 @@ impl BrowserWindow {
 
             for item in &mut st.tabs {
                 let evs = item.engine.poll_events();
+                let mut probe_reader = false;
                 for ev in evs {
                     need_redraw = true;
                     match ev {
                         BrowserEvent::TitleChanged(t) => item.state.title = t,
                         BrowserEvent::UrlChanged(u) => {
+                            if u != item.state.url {
+                                item.state.reader_available = false;
+                            }
+                            if page_name(&u).as_deref() != Some("reader.html") {
+                                item.state.reader_source.clear();
+                            }
                             item.state.url = u.clone();
                             if save_history && u.starts_with("http") && !u.contains(".internal") {
                                 visited.push((u, item.state.title.clone()));
@@ -990,6 +1032,13 @@ impl BrowserWindow {
                         } => {
                             if loading && !item.state.loading {
                                 item.state.load_started_ms = now_epoch_ms();
+                            }
+                            if !loading
+                                && item.state.loading
+                                && Library::is_web_url(&item.state.url)
+                                && !is_internal_url(&item.state.url)
+                            {
+                                probe_reader = true;
                             }
                             item.state.loading = loading;
                             item.state.can_go_back = can_go_back;
@@ -1004,7 +1053,15 @@ impl BrowserWindow {
                         BrowserEvent::JsDialog { kind, origin, message, default_text, reply } => {
                             dialogs.push((kind, origin, message, default_text, reply));
                         }
+                        BrowserEvent::ScriptReply { tag, value } => match tag.as_str() {
+                            "readerable" => item.state.reader_available = value == "true",
+                            "extract" => articles.push((item.state.id, value)),
+                            _ => {}
+                        },
                     }
+                }
+                if probe_reader {
+                    item.engine.eval_with_reply("readerable", &readerable_script());
                 }
             }
 
@@ -1042,6 +1099,11 @@ impl BrowserWindow {
             self.show_js_dialog(kind, &origin, &message, &default_text, reply);
         }
 
+        for (tab_id, value) in articles {
+            self.open_reader(tab_id, &value);
+        }
+        self.push_tabs_to_sidebar();
+
         let ui_jobs = {
             let st = self.state.borrow();
             let mut host = st.stores.lock().unwrap();
@@ -1071,11 +1133,14 @@ impl BrowserWindow {
                 let _ = self.state.borrow().stores.lock().unwrap().config.save();
             }
             SideEffect::SaveLibrary => {
-                let stores = Arc::clone(&self.state.borrow().stores);
-                let mut st = stores.lock().unwrap();
-                if !st.private_mode {
-                    let _ = st.library.save();
+                {
+                    let stores = Arc::clone(&self.state.borrow().stores);
+                    let mut st = stores.lock().unwrap();
+                    if !st.private_mode {
+                        let _ = st.library.save();
+                    }
                 }
+                self.post_to_internal_pages("library", "null");
             }
             SideEffect::SaveLines => {
                 let stores = Arc::clone(&self.state.borrow().stores);
@@ -1101,9 +1166,13 @@ impl BrowserWindow {
                     self.navigate_active(&url);
                 }
             }
-            SideEffect::ActivateTab(id) => self.activate_tab(id),
+            SideEffect::ActivateTab(id) => {
+                self.activate_tab(id);
+                self.close_overview_tabs(id);
+            }
             SideEffect::CloseTab(id) => self.close_tab(id),
             SideEffect::NewTab(act) => {
+                self.close_overview_tabs(0);
                 let u = self.state.borrow().home_url();
                 self.new_tab(&u, act);
             }
@@ -1131,7 +1200,18 @@ impl BrowserWindow {
             SideEffect::NewPrivateWindow => {
                 self.spawn_private_window();
             }
-            SideEffect::CloseOverview | SideEffect::ExitReader => {}
+            SideEffect::CloseOverview => self.close_overview_tabs(0),
+            SideEffect::ExitReader => {
+                let in_reader = {
+                    let st = self.state.borrow();
+                    st.tabs
+                        .iter()
+                        .any(|t| t.state.id == st.active_id && !t.state.reader_source.is_empty())
+                };
+                if in_reader {
+                    self.toggle_reader();
+                }
+            }
         }
     }
 
@@ -1284,6 +1364,45 @@ impl BrowserWindow {
                         Some(path) => import_script_file(&stores, &id, &path),
                     };
                     responder.send(reply);
+                });
+            }
+            Deferred::ImportBookmarks => {
+                dialog.set_title("导入书签（Chrome / Edge / Firefox / Safari 导出的 HTML）");
+                add_filter("书签 HTML 文件 (*.html, *.htm)", &["*.html", "*.htm"]);
+                add_filter("所有文件", &["*"]);
+                dialog.set_filters(Some(&filters));
+                dialog.open(Some(&self.window), gtk4::gio::Cancellable::NONE, move |res| {
+                    let count = match res.ok().and_then(|f| f.path()) {
+                        None => -1,
+                        Some(path) => {
+                            let html = std::fs::read(&path)
+                                .ok()
+                                .filter(|b| b.len() <= 50 * 1024 * 1024)
+                                .map(|b| String::from_utf8_lossy(&b).into_owned())
+                                .unwrap_or_default();
+                            let mut st = stores.lock().unwrap();
+                            let n = st.library.import_netscape_html(&html, now_epoch_ms());
+                            st.pending_fx.push(SideEffect::SaveLibrary);
+                            n as i64
+                        }
+                    };
+                    responder.send(reply_ok(&id, json!({ "count": count })));
+                });
+            }
+            Deferred::ExportBookmarks => {
+                dialog.set_title("导出书签");
+                dialog.set_initial_name(Some("bookmarks.html"));
+                add_filter("书签 HTML 文件 (*.html)", &["*.html"]);
+                dialog.set_filters(Some(&filters));
+                dialog.save(Some(&self.window), gtk4::gio::Cancellable::NONE, move |res| {
+                    let saved = match res.ok().and_then(|f| f.path()) {
+                        None => false,
+                        Some(path) => {
+                            let html = stores.lock().unwrap().library.export_netscape_html();
+                            std::fs::write(&path, html).is_ok()
+                        }
+                    };
+                    responder.send(reply_ok(&id, json!({ "saved": saved })));
                 });
             }
             other => {
@@ -1733,30 +1852,109 @@ impl BrowserWindow {
         }
     }
 
+    /// Opens the reader for the active page, or leaves it (back to the article page).
     fn toggle_reader(self: &Rc<Self>) {
-        let (is_reader, source_url, is_web) = {
-            let st = self.state.borrow();
-            let Some(t) = st.tabs.iter().find(|t| t.state.id == st.active_id) else {
+        let mut st = self.state.borrow_mut();
+        let id = st.active_id;
+        let Some(t) = st.tabs.iter_mut().find(|t| t.state.id == id) else {
+            return;
+        };
+        if !t.state.reader_source.is_empty() {
+            // The article page is the previous history entry.
+            if t.state.can_go_back {
+                t.engine.go_back();
+            } else {
+                let src = t.state.reader_source.clone();
+                t.engine.navigate(&src);
+            }
+            return;
+        }
+        if is_internal_url(&t.state.url) || !Library::is_web_url(&t.state.url) {
+            drop(st);
+            self.show_toast("此页面没有阅读器视图");
+            return;
+        }
+        // The answer comes back as `ScriptReply { tag: "extract" }` → `open_reader`.
+        t.engine.eval_with_reply("extract", &extract_script());
+    }
+
+    /// Shows the article `reader-extract.js` returned (a JSON string, or `null`) in the tab.
+    fn open_reader(self: &Rc<Self>, tab_id: u64, value: &str) {
+        let article = serde_json::from_str::<Value>(value)
+            .ok()
+            .and_then(|v| v.as_str().map(str::to_string))
+            .filter(|a| serde_json::from_str::<Value>(a).is_ok_and(|v| v.is_object()));
+        let Some(article) = article else {
+            self.show_toast("此页面没有阅读器视图");
+            return;
+        };
+        {
+            let mut st = self.state.borrow_mut();
+            let key = st.stores.lock().unwrap().articles.store(article);
+            let Some(t) = st.tabs.iter_mut().find(|t| t.state.id == tab_id) else {
                 return;
             };
-            let web = t.state.url.starts_with("http") && !t.state.url.contains(".internal");
-            (!t.state.reader_source.is_empty(), t.state.reader_source.clone(), web)
-        };
-        if is_reader && !source_url.is_empty() {
-            let mut st = self.state.borrow_mut();
-            let id = st.active_id;
-            if let Some(t) = st.tabs.iter_mut().find(|t| t.state.id == id) {
-                t.state.reader_source.clear();
-                t.state.url = source_url.clone();
-                t.engine.navigate(&source_url);
+            if !t.state.reader_source.is_empty() || is_internal_url(&t.state.url) {
+                return;
             }
-            drop(st);
-            self.toolbar.queue_draw();
-        } else if is_web {
-            self.new_tab(&internal_url("reader.html"), true);
-        } else {
-            self.show_toast("当前页面不支持阅读器模式");
+            t.state.reader_source = t.state.url.clone();
+            let url = internal_url(&format!("reader.html#{key}"));
+            t.state.url = url.clone();
+            t.engine.navigate(&url);
+            st.sync_stores_tabs();
         }
+        self.toolbar.queue_draw();
+    }
+
+    /// Closes tab overview pages (`overview.html`), except the tab `keep_id`.
+    fn close_overview_tabs(self: &Rc<Self>, keep_id: u64) {
+        let ids: Vec<u64> = self
+            .state
+            .borrow()
+            .tabs
+            .iter()
+            .filter(|t| t.state.id != keep_id && page_name(&t.state.url).as_deref() == Some("overview.html"))
+            .map(|t| t.state.id)
+            .collect();
+        for id in ids {
+            self.close_tab(id);
+        }
+    }
+
+    /// Sends `{ event, data }` to every internal page and the sidebar (Windows
+    /// `BroadcastToInternalPages`); `data_json` is JSON text.
+    fn post_to_internal_pages(self: &Rc<Self>, event: &str, data_json: &str) {
+        let js = host_event_js(event, data_json);
+        if let Ok(mut st) = self.state.try_borrow_mut() {
+            for t in st.tabs.iter_mut().filter(|t| is_internal_url(&t.state.url)) {
+                t.engine.execute_js(&js);
+            }
+        }
+        if let Ok(mut sb) = self.sidebar_engine.try_borrow_mut() {
+            if let Some(ref mut sb) = *sb {
+                sb.execute_js(&js);
+            }
+        }
+    }
+
+    /// Keeps the sidebar's tab list current ("tabs" event) when tabs change.
+    fn push_tabs_to_sidebar(self: &Rc<Self>) {
+        let Ok(mut sb) = self.sidebar_engine.try_borrow_mut() else {
+            return;
+        };
+        let Some(ref mut sb) = *sb else {
+            return;
+        };
+        let tabs = {
+            let st = self.state.borrow();
+            let host = st.stores.lock().unwrap();
+            tabs_list_json(&host.tabs_view, host.active_tab_id, false).to_string()
+        };
+        if *self.sidebar_tabs_sent.borrow() == tabs {
+            return;
+        }
+        sb.execute_js(&host_event_js("tabs", &tabs));
+        *self.sidebar_tabs_sent.borrow_mut() = tabs;
     }
 
     fn close_other_tabs(self: &Rc<Self>, keep_id: u64) {
@@ -2089,6 +2287,9 @@ impl BrowserWindow {
         });
 
         let key_ctrl = EventControllerKey::new();
+        // Capture phase: the web view takes every key it sees (bubble phase never reached
+        // the window), so browser shortcuts did nothing while a page had focus.
+        key_ctrl.set_propagation_phase(gtk4::PropagationPhase::Capture);
         let bw_key = Rc::clone(self);
         key_ctrl.connect_key_pressed(move |_, key, _code, mods| {
             // Let GtkEntry handle editing shortcuts (Ctrl+A/C/V/W, IME keys,
@@ -2210,7 +2411,8 @@ impl BrowserWindow {
                 if fs { bw_key.window.fullscreen(); } else { bw_key.window.unfullscreen(); }
                 return glib::Propagation::Stop;
             }
-            if key == gdk::Key::Escape {
+            if key == gdk::Key::Escape && bw_key.state.borrow().address_focused {
+                // Otherwise Escape belongs to the page (dialogs, video full screen).
                 bw_key.state.borrow_mut().address_focused = false;
                 bw_key.address_entry.set_visible(false);
                 bw_key.toolbar.queue_draw();

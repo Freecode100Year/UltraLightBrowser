@@ -35,6 +35,8 @@ pub trait WebEngine {
     fn find(&mut self, query: &str, forward: bool);
     fn stop_find(&mut self);
     fn execute_js(&mut self, script: &str);
+    /// Runs a JS expression; its value arrives as `BrowserEvent::ScriptReply { tag, .. }`.
+    fn eval_with_reply(&mut self, tag: &str, expr: &str);
     fn poll_events(&mut self) -> Vec<BrowserEvent>;
     fn has_painted_frame(&self) -> bool;
 }
@@ -97,6 +99,9 @@ impl WebEngine for CefEngine {
         self.view.execute_js(script);
     }
 
+    fn eval_with_reply(&mut self, tag: &str, expr: &str) {
+        self.view.eval_with_reply(tag, expr);
+    }
     fn poll_events(&mut self) -> Vec<BrowserEvent> {
         self.view.poll_repaint_and_events()
     }
@@ -151,6 +156,7 @@ impl WebEngine for PlaceholderEngine {
     fn find(&mut self, _query: &str, _forward: bool) {}
     fn stop_find(&mut self) {}
     fn execute_js(&mut self, _script: &str) {}
+    fn eval_with_reply(&mut self, _tag: &str, _expr: &str) {}
     fn poll_events(&mut self) -> Vec<BrowserEvent> {
         Vec::new()
     }

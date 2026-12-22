@@ -176,6 +176,11 @@ unsafe extern "C" fn async_cancel(self_: *mut sys::cef_resource_handler_t) {
 const BRIDGE_JS: &str = r#"(function(){
   if (window.chrome && window.chrome.webview) return;
   const listeners = new Set();
+  // The browser pushes events (`{ event, data }`, e.g. "tabs" or "library") through this.
+  Object.defineProperty(window, "__ulbHostEvent", { value(m) {
+    const ev = { data: m };
+    listeners.forEach(fn => { try { fn(ev); } catch (e) {} });
+  } });
   window.chrome = window.chrome || {};
   window.chrome.webview = {
     addEventListener(type, fn) { if (type === "message" && typeof fn === "function") listeners.add(fn); },
@@ -197,6 +202,26 @@ const BRIDGE_JS: &str = r#"(function(){
     }
   };
 })();"#;
+
+/// The pages talk to the browser with `fetch("/__rpc")`. A page whose CSP has no
+/// `connect-src` and `default-src 'none'` (reader.html) would refuse that, so let it
+/// connect to its own origin.
+fn allow_rpc_in_csp(html: &str) -> std::borrow::Cow<'_, str> {
+    const META: &str = "http-equiv=\"Content-Security-Policy\" content=\"";
+    let Some(start) = html.find(META).map(|i| i + META.len()) else {
+        return html.into();
+    };
+    let policy = &html[start..start + html[start..].find('"').unwrap_or(0)];
+    if policy.contains("connect-src") {
+        return html.into();
+    }
+    let mut out = String::with_capacity(html.len() + 24);
+    out.push_str(&html[..start]);
+    out.push_str("connect-src 'self'; ");
+    out.push_str(&html[start..]);
+    out.into()
+}
+
 
 struct ResourceData {
     status: c_int,
@@ -401,7 +426,7 @@ unsafe extern "C" fn factory_create(
     if let Some((bytes, mime)) = lookup_asset(&url) {
         if mime.starts_with("text/html") {
             let html = String::from_utf8_lossy(bytes);
-            let patched = html.replacen(
+            let patched = allow_rpc_in_csp(&html).replacen(
                 "<script src=\"ui.js\">",
                 "<script src=\"__bridge.js\"></script><script src=\"ui.js\">",
                 1,
@@ -413,4 +438,21 @@ unsafe extern "C" fn factory_create(
 
     let _ = read_cef_str(std::ptr::null());
     make_static_resource_handler(404, "text/plain", b"Not Found".to_vec())
+}
+
+#[cfg(test)]
+mod csp_tests {
+    use super::allow_rpc_in_csp;
+
+    #[test]
+    fn reader_page_may_reach_the_bridge() {
+        let reader = r#"<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self'">"#;
+        assert_eq!(
+            allow_rpc_in_csp(reader),
+            r#"<meta http-equiv="Content-Security-Policy" content="connect-src 'self'; default-src 'none'; script-src 'self'">"#
+        );
+        let done = r#"<meta http-equiv="Content-Security-Policy" content="connect-src 'self'; default-src 'none'">"#;
+        assert_eq!(allow_rpc_in_csp(done), done);
+        assert_eq!(allow_rpc_in_csp("<p>no policy</p>"), "<p>no policy</p>");
+    }
 }
