@@ -15,7 +15,7 @@ import (
 	_ "github.com/xtls/xray-core/app/proxyman/outbound"
 	xnet "github.com/xtls/xray-core/common/net"
 	"github.com/xtls/xray-core/core"
-	_ "github.com/xtls/xray-core/transport/internet/tcp"
+	_ "github.com/xtls/xray-core/transport/internet/raw"
 )
 
 // Line is a private server given as a share link (see links.go). Every

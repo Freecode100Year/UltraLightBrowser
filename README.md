@@ -9,7 +9,7 @@
 </p>
 
 <p align="center">
-  <a href="https://dl.freedom8964.com/"><img src="https://img.shields.io/badge/下载-v2.15.1-blue" alt="下载"></a>
+  <a href="https://dl.freedom8964.com/"><img src="https://img.shields.io/badge/下载-v2.15.2-blue" alt="下载"></a>
   <a href="https://github.com/Freecode100Year/UltraLightBrowser"><img src="https://img.shields.io/badge/源码-GitHub-181717?logo=github" alt="GitHub"></a>
   <a href="https://gitlab.com/sj9292008133/UltraLightBrowser"><img src="https://img.shields.io/badge/源码-GitLab-fc6d26?logo=gitlab" alt="GitLab"></a>
   <img src="https://img.shields.io/badge/Windows-10%20%7C%2011%20x64-0078d4?logo=windows" alt="Windows">
@@ -101,7 +101,7 @@ UltraLightBrowser 把这些问题放在一个浏览器里解决：**不用安装
 需要 Windows 10/11 x64 和 [WebView2 Runtime](https://developer.microsoft.com/microsoft-edge/webview2/)（Windows 11 已自带）。下载后建议校验：
 
 ```powershell
-Get-FileHash .\UltraLightBrowser-v2.15.1-Windows-x64.exe -Algorithm SHA256   # 与 SHA256SUMS.txt 对比
+Get-FileHash .\UltraLightBrowser-v2.15.2-Windows-x64.exe -Algorithm SHA256   # 与 SHA256SUMS.txt 对比
 ```
 
 Windows 版在 GitHub 的 Windows 虚拟机上用 Visual Studio 编译，C 运行库静态链接，不用另装 VC++ 运行库。
@@ -531,6 +531,7 @@ tests/                       单元测试、页面资源检查、Windows 界面�
 
 ## 最近更新
 
+- **v2.15.2**（日常维护，三端同时发布）：网络组件升级到 Xray-core v26.12.22（上游内部把 TCP 传输改名为 raw，已相应调整），编译器升级到 Go 1.27.5，修复 Go 标准库里 6 个会被调用到的已知漏洞（HTTP/2、net/http、multipart、JSON）；golang.org/x/crypto 0.62.0、x/net 0.65.0。Linux 版 16 个 Rust 依赖补丁更新；广告拦截组件、Linux 版依赖经 cargo audit 检查无漏洞；安卓依赖已是最新。两条内置线路已用新网络组件实测连通。
 - **v2.15.1**：修复 Omarchy（Linux）版打开设置后右侧一片空白：Linux 版与设置页之间的数据格式对不上，页面渲染出错。现在设置页各项都能正常显示和修改；导入线路会先检查链接、测速显示毫秒或失败原因、订阅和推荐扩展能下载并回报结果，「加载已解压的扩展」「安装 .crx / .zip」「导入脚本文件」会弹出文件选择框，用户脚本的安装、停用、删除会保存下来。网页里的确认框、提示框和输入框（删除线路、清除历史记录等用到）以前在 Linux 版不显示、直接当作取消，现在正常弹出。菜单「管理我的线路…」直接跳到「我的线路」。设置页（以及所有网页）的下拉框以前点开后不显示选项列表，现在正常展开、可点选，靠近窗口底部时向上展开；「关闭时移除」一行的说明文字不再被挤成窄条；工具栏「无痕浏览」标签和地址栏文字恢复设计字号并正确居中。
   - 同版继续修复 Omarchy 版：
     - **快捷键**：网页获得焦点时，Ctrl+T、Ctrl+W、Ctrl+L、Ctrl+Shift+R 等浏览器快捷键全部无效（按键被网页先收走），现在任何时候都能用；Esc 只在编辑地址栏时由浏览器处理，其余交给网页（关闭网页弹窗、退出视频全屏）。
