@@ -56,7 +56,13 @@ final class Lines {
             "vl" + "ess://" + "cea74bb0-acdf-4bca-a692-e04f7f3c01b9" + "@[" + "2001:470:1f07:6e6:94d9:9847:c8c0:3fa2" + "]:443" +
                 "?encryption=none&flow=xtls-rprx-vision&security=reality&sni=www.intel.com&fp=chrome" +
                 "&pbk=" + "d_8Jmi3XbtFNOh3GevJhxt_cOygURpaJITWI3jhxNxY" + "&sid=" + "ca50852d" + "&type=tcp" +
-                "&rotate6=" + "2001:470:1f07:6e6::/64");
+                "&rotate6=" + "2001:470:1f07:6e6::/64",
+            // NaiveProxy on the same two servers: a fallback the helper only tries
+            // when neither VLESS line works (warp/naive.go). Same rotation, from rid.
+            "nai" + "ve+https://" + "a3ef172f64e9" + ":" + "06404c8d9bc70cdb076e7026564d536b" + "@" + "edge1.freedom8964.com" + ":2053" +
+                "?addr=" + "2001:470:1f07:5f5:0da3:dc0e:4909:9aa4" + "&rotate6=" + "2001:470:1f07:5f5::/64" + "&rid=" + "5680cee3-6b91-4739-86b8-5aded88cd227",
+            "nai" + "ve+https://" + "38c6c1113ed0" + ":" + "5c850a312183784ca716ad834e447b74" + "@" + "edge2.freedom8964.com" + ":2053" +
+                "?addr=" + "2001:470:1f07:6e6:193f:f666:16bd:87e8" + "&rotate6=" + "2001:470:1f07:6e6::/64" + "&rid=" + "cea74bb0-acdf-4bca-a692-e04f7f3c01b9");
     }
 
     Lines(Context ctx) {
@@ -239,6 +245,7 @@ final class Lines {
             case "vmess": return "VMess";
             case "ss": return "Shadowsocks";
             case "hysteria2": case "hy2": return "Hysteria2";
+            case "naive+https": return "NaiveProxy";
             case "tuic": return "TUIC";
             case "wireguard": return "WireGuard";
             case "socks": case "socks5": case "socks5h": return "SOCKS5";

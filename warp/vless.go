@@ -31,8 +31,8 @@ type Line struct {
 	link   string // the link as given
 	prefix string // rotation prefix, or ""
 	cands  []string
-	cur    string // candidate in use
-	auto   bool   // cands are independent servers: use the fastest that works
+	cur    string   // candidate in use
+	auto   bool     // cands are independent servers: use the fastest that works
 	links  []string // auto: the links as given (each may carry &rotate6=<its /64>)
 	up     atomic.Bool
 }
@@ -51,7 +51,7 @@ func (e *xrayLineEngine) Close() error { return e.inst.Close() }
 
 // StartLine starts the line. prefix is an IPv6 rotation prefix or "".
 func StartLine(link, prefix string) (*Line, string, error) {
-	if _, _, err := parseLink(link); err != nil {
+	if err := checkLink(link); err != nil {
 		return nil, "", err
 	}
 	l := &Line{link: link, prefix: prefix, cands: lineCandidates(link, prefix, time.Now())}
@@ -68,7 +68,7 @@ func StartLine(link, prefix string) (*Line, string, error) {
 func StartAuto(links []string) (*Line, string, error) {
 	var ok []string
 	for _, l := range links {
-		if _, _, err := parseLink(l); err == nil {
+		if err := checkLink(l); err == nil {
 			ok = append(ok, l)
 		}
 	}
@@ -108,6 +108,9 @@ func autoCandidates(links []string, now time.Time) []string {
 }
 
 func startInst(link string) (lineEngine, string, error) {
+	if isNaiveLink(link) {
+		return startNaive(link)
+	}
 	cfg, server, err := lineConfigForStart(link)
 	if err != nil {
 		return nil, "", err
@@ -139,10 +142,31 @@ func retire(inst lineEngine) {
 	}()
 }
 
-// pick checks the given candidates at the same time (at most ~15 s in all) and
+// pick checks the given candidates and switches to one that works; see pickFrom.
+// For an automatic line, NaiveProxy candidates are a fallback: they are only
+// checked (each one starts a client program) when no other candidate works.
+func (l *Line) pick(cands []string) bool {
+	if !l.auto {
+		return l.pickFrom(cands)
+	}
+	var primary, fallback []string
+	for _, c := range cands {
+		if isNaiveLink(c) {
+			fallback = append(fallback, c)
+		} else {
+			primary = append(primary, c)
+		}
+	}
+	if len(primary) > 0 && l.pickFrom(primary) {
+		return true
+	}
+	return len(fallback) > 0 && l.pickFrom(fallback)
+}
+
+// pickFrom checks the given candidates at the same time (at most ~15 s in all) and
 // switches to the first one in list order that works. The instance in use is
 // reused for its own candidate. It returns false, changing nothing, when none works.
-func (l *Line) pick(cands []string) bool {
+func (l *Line) pickFrom(cands []string) bool {
 	l.mu.Lock()
 	curInst, cur := l.inst, l.cur
 	l.mu.Unlock()

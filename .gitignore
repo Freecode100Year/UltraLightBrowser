@@ -87,3 +87,4 @@ rust/adblock/target/
 rust/ulb-ffi/target/
 linux/target/
 resources/f8964.pack
+tools/.naive-cache/

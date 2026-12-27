@@ -13,6 +13,7 @@ package main
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -34,7 +35,7 @@ func runProbe(parseOnly bool) {
 	sem := make(chan struct{}, 8)
 	var wg sync.WaitGroup
 	for i, link := range links {
-		if _, _, err := parseLink(link); err != nil {
+		if err := checkLink(link); err != nil {
 			status("PROBE %d fail %v", i, err)
 			continue
 		}
@@ -48,7 +49,9 @@ func runProbe(parseOnly bool) {
 			sem <- struct{}{}
 			defer func() { <-sem }()
 			ms, err := probeLink(link)
-			if err != nil {
+			if errors.Is(err, errNoNaive) {
+				status("PROBE %d fail %v", i, err)
+			} else if err != nil {
 				// Xray's own errors ("io: read/write on closed pipe") mean nothing to users.
 				status("PROBE %d fail 连不上（服务器没有回应、链接已失效或被封锁）", i)
 			} else {
@@ -178,7 +181,7 @@ func subscriptionLinks(body []byte) ([]string, int, error) {
 		if !strings.Contains(l, "://") {
 			continue
 		}
-		if _, _, err := parseLink(l); err != nil {
+		if err := checkLink(l); err != nil {
 			skipped++
 			continue
 		}

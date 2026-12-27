@@ -344,6 +344,7 @@ impl LineStore {
             "vmess" => "VMess".into(),
             "ss" => "Shadowsocks".into(),
             "hysteria2" | "hy2" => "Hysteria2".into(),
+            "naive+https" => "NaiveProxy".into(),
             "wireguard" => "WireGuard".into(),
             "socks" | "socks5" | "socks5h" => "SOCKS5".into(),
             other => other.to_string(),
@@ -438,6 +439,7 @@ mod tests {
             "Hysteria2"
         );
         assert_eq!(LineStore::protocol_of("wireguard://abc"), "WireGuard");
+        assert_eq!(LineStore::protocol_of("naive+https://u:p@example.com:443"), "NaiveProxy");
         assert_eq!(LineStore::protocol_of("socks5://u:p@example.com:1080"), "SOCKS5");
         assert_eq!(LineStore::protocol_of("socks://abc@example.com:1080"), "SOCKS5");
         assert_eq!(LineStore::name_of("vless://x@h:1#%0A%0A"), "VLESS h:1");

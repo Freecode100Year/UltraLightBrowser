@@ -93,6 +93,9 @@ func addrFor(prefix netip.Prefix, tag, uuid string, period int64) netip.Addr {
 // lineCandidates lists the links to try, best first. With an empty or invalid
 // prefix it is just the link itself.
 func lineCandidates(link, prefix string, now time.Time) []string {
+	if isNaiveLink(link) {
+		return naiveCandidates(link, now)
+	}
 	p, err := netip.ParsePrefix(strings.TrimSpace(prefix))
 	if err != nil || !p.Addr().Is6() || p.Bits() > 64 {
 		return []string{link}
@@ -126,6 +129,9 @@ func lineCandidates(link, prefix string, now time.Time) []string {
 
 // hostPortOf is "host:port" of a link, for status lines.
 func hostPortOf(link string) string {
+	if p, err := parseNaive(link); err == nil {
+		return p.server()
+	}
 	u, err := url.Parse(link)
 	if err != nil {
 		return ""

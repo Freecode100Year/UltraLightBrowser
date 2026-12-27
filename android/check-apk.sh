@@ -9,6 +9,7 @@ echo "$badging" | grep -E "^package:|sdkVersion"
 echo "$badging" | grep -q "name='net.freedom8964.ulb'" || { echo "unexpected package id"; exit 1; }
 for abi in arm64-v8a armeabi-v7a x86_64; do
     unzip -l "$apk" | grep -q "lib/$abi/libulbwarp.so" || { echo "missing network helper for $abi"; exit 1; }
+    unzip -l "$apk" | grep -q "lib/$abi/libnaive.so" || { echo "missing NaiveProxy client for $abi"; exit 1; }
 done
 "$bt/apksigner" verify --print-certs "$apk" | head -3
 echo "APK OK: $apk"

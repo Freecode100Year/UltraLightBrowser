@@ -152,6 +152,8 @@ jobs:
           go vet -C warp ./...
           go test -C warp ./...
           go build -C warp -trimpath -ldflags "-s -w -buildid=" -o bin/ulb-warp.exe .
+      - name: Fetch NaiveProxy client (BSD-3-Clause)
+        run: python tools/fetch_naive.py win-x64 warp/bin/naive.exe
       - name: Offline freedom8964.com snapshot (start page entry)
         run: python tools/pack_f8964.py resources/f8964.pack
       - name: Configure native Windows application

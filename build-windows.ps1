@@ -10,6 +10,8 @@ try {
     # The WARP helper is embedded in the executable as a resource.
     go build -C warp -trimpath -ldflags '-s -w -buildid=' -o bin/ulb-warp.exe .
     if ($LASTEXITCODE -ne 0) { throw 'WARP helper build failed.' }
+    python tools/fetch_naive.py win-x64 warp/bin/naive.exe   # NaiveProxy client (BSD-3-Clause), embedded as a resource
+    if ($LASTEXITCODE -ne 0) { throw 'NaiveProxy client download failed.' }
     nuget restore packages.config -PackagesDirectory packages
     if ($LASTEXITCODE -ne 0) { throw 'NuGet restore failed.' }
     python tools/pack_f8964.py resources/f8964.pack   # freedom8964.com offline snapshot (start page entry)

@@ -21,14 +21,15 @@ namespace UltraLight {
 namespace {
 
 constexpr int kHelperResource = 4001;
+constexpr int kNaiveResource = 4010;   // naive.exe, run by the helper for NaiveProxy lines
 
 std::filesystem::path WarpFolder() {
     return Config::Instance().GetAppDataPath() / "warp";
 }
 
-std::string LoadHelperResource() {
+std::string LoadResourceBytes(int id) {
     HMODULE module = GetModuleHandleW(nullptr);
-    HRSRC res = FindResourceW(module, MAKEINTRESOURCEW(kHelperResource), RT_RCDATA);
+    HRSRC res = FindResourceW(module, MAKEINTRESOURCEW(id), RT_RCDATA);
     if (!res) return {};
     HGLOBAL data = LoadResource(module, res);
     const DWORD size = SizeofResource(module, res);
@@ -88,6 +89,12 @@ std::vector<std::string> PublicLines() {
             "?encryption=none&flow=xtls-rprx-vision&security=reality&sni=www.intel.com&fp=chrome" +
             "&pbk=" + "d_8Jmi3XbtFNOh3GevJhxt_cOygURpaJITWI3jhxNxY" + "&sid=" + "ca50852d" + "&type=tcp" +
             "&rotate6=" + "2001:470:1f07:6e6::/64",
+        // NaiveProxy on the same two servers: a fallback the helper only tries
+        // when neither VLESS line works (warp/naive.go). Same rotation, from rid.
+        std::string("nai") + "ve+https://" + "a3ef172f64e9" + ":" + "06404c8d9bc70cdb076e7026564d536b" + "@" + "edge1.freedom8964.com" + ":2053" +
+            "?addr=" + "2001:470:1f07:5f5:0da3:dc0e:4909:9aa4" + "&rotate6=" + "2001:470:1f07:5f5::/64" + "&rid=" + "5680cee3-6b91-4739-86b8-5aded88cd227",
+        std::string("nai") + "ve+https://" + "38c6c1113ed0" + ":" + "5c850a312183784ca716ad834e447b74" + "@" + "edge2.freedom8964.com" + ":2053" +
+            "?addr=" + "2001:470:1f07:6e6:193f:f666:16bd:87e8" + "&rotate6=" + "2001:470:1f07:6e6::/64" + "&rid=" + "cea74bb0-acdf-4bca-a692-e04f7f3c01b9",
     };
 }
 
@@ -247,24 +254,40 @@ WarpManager& WarpManager::Instance() {
     return s_instance;
 }
 
-bool WarpManager::Extract(const std::wstring& exePath) {
-    const std::string helper = LoadHelperResource();
-    if (helper.empty()) return false;
+namespace {
+
+// Writes bytes to path unless the file already holds exactly them.
+bool WriteIfChanged(const std::wstring& path, const std::string& bytes) {
     std::error_code ec;
-    if (std::filesystem::file_size(exePath, ec) == helper.size() && !ec) {
-        std::ifstream in(exePath, std::ios::binary);
+    if (std::filesystem::file_size(path, ec) == bytes.size() && !ec) {
+        std::ifstream in(path, std::ios::binary);
         std::string existing((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
-        if (existing == helper) return true;
+        if (existing == bytes) return true;
     }
-    std::filesystem::create_directories(std::filesystem::path(exePath).parent_path(), ec);
-    const std::wstring tmp = exePath + L".tmp";
+    std::filesystem::create_directories(std::filesystem::path(path).parent_path(), ec);
+    const std::wstring tmp = path + L".tmp";
     {
         std::ofstream out(tmp, std::ios::binary | std::ios::trunc);
         if (!out.is_open()) return false;
-        out.write(helper.data(), static_cast<std::streamsize>(helper.size()));
+        out.write(bytes.data(), static_cast<std::streamsize>(bytes.size()));
         if (!out) return false;
     }
-    return MoveFileExW(tmp.c_str(), exePath.c_str(), MOVEFILE_REPLACE_EXISTING) != FALSE;
+    return MoveFileExW(tmp.c_str(), path.c_str(), MOVEFILE_REPLACE_EXISTING) != FALSE;
+}
+
+} // namespace
+
+bool WarpManager::Extract(const std::wstring& exePath) {
+    const std::string helper = LoadResourceBytes(kHelperResource);
+    if (helper.empty() || !WriteIfChanged(exePath, helper)) return false;
+    // The NaiveProxy client sits next to the helper, which looks for it there.
+    // A copy still running from an earlier start cannot be replaced; that one
+    // keeps working, so a failure here does not stop the helper.
+    const std::string naive = LoadResourceBytes(kNaiveResource);
+    if (!naive.empty()) {
+        WriteIfChanged((std::filesystem::path(exePath).parent_path() / "naive.exe").wstring(), naive);
+    }
+    return true;
 }
 
 void WarpManager::BlockIfFailClosed() {

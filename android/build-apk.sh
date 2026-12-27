@@ -16,5 +16,10 @@ build() { # abi goarch [goarm]
 build arm64-v8a arm64
 build armeabi-v7a arm 7
 build x86_64 amd64
+# The official NaiveProxy client for NaiveProxy lines (an executable shipped as a
+# library, like the helper; the helper finds it next to itself).
+for abi in arm64-v8a armeabi-v7a x86_64; do
+    python3 ../tools/fetch_naive.py "android-$abi" "$LIBS/$abi/libnaive.so"
+done
 "${GRADLE:-gradle}" --no-daemon -q "assemble${TYPE^}"
 ls -l app/build/outputs/apk/"$TYPE"/*.apk

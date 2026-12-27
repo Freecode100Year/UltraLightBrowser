@@ -9,7 +9,7 @@
 </p>
 
 <p align="center">
-  <a href="https://dl.freedom8964.com/"><img src="https://img.shields.io/badge/下载-v2.15.2-blue" alt="下载"></a>
+  <a href="https://dl.freedom8964.com/"><img src="https://img.shields.io/badge/下载-v2.16.0-blue" alt="下载"></a>
   <a href="https://github.com/Freecode100Year/UltraLightBrowser"><img src="https://img.shields.io/badge/源码-GitHub-181717?logo=github" alt="GitHub"></a>
   <a href="https://gitlab.com/sj9292008133/UltraLightBrowser"><img src="https://img.shields.io/badge/源码-GitLab-fc6d26?logo=gitlab" alt="GitLab"></a>
   <img src="https://img.shields.io/badge/Windows-10%20%7C%2011%20x64-0078d4?logo=windows" alt="Windows">
@@ -63,7 +63,7 @@ UltraLightBrowser 把这些问题放在一个浏览器里解决：**不用安装
 | :--- | :--- | :--- |
 | **安装** | 单个约 36MB 的 exe，双击运行，不要管理员权限，程序本身不写注册表；exe 可放在 U 盘里到别的电脑上运行（资料存在那台电脑的 `%LOCALAPPDATA%`） | 需要安装，占用数百 MB，后台常驻更新服务 |
 | **账号** | 没有账号，不登录任何服务 | 鼓励登录 Google 账号，同步书签、历史、密码 |
-| **上网线路** | 内置 Cloudflare WARP（默认开启）和公共线路；可添加自己的线路和订阅（VLESS / Trojan / VMess / Shadowsocks / Hysteria2），可自动选最快；只有浏览器走线路，其他程序不受影响 | 没有内置线路，只能用系统代理或另装 VPN（通常接管整台电脑） |
+| **上网线路** | 内置 Cloudflare WARP（默认开启）和公共线路；可添加自己的线路和订阅（VLESS / Trojan / VMess / Shadowsocks / Hysteria2 / NaiveProxy），可自动选最快；只有浏览器走线路，其他程序不受影响 | 没有内置线路，只能用系统代理或另装 VPN（通常接管整台电脑） |
 | **扩展和脚本** | 可加载 Chrome / Edge 扩展（文件夹或 .crx / .zip），内置推荐扩展一键安装，可导入油猴用户脚本 | 扩展要从商店安装 |
 | **线路断开时** | 我的线路断开一律不联网；WARP 可设为断开时阻止联网 | 代理断开就直接连接，不会提醒 |
 | **DNS** | 开启线路时域名在线路内解析，运营商看不到你访问了哪些域名；解析不到也不会退回本机 DNS | 使用系统 DNS，或可选的“安全 DNS” |
@@ -101,7 +101,7 @@ UltraLightBrowser 把这些问题放在一个浏览器里解决：**不用安装
 需要 Windows 10/11 x64 和 [WebView2 Runtime](https://developer.microsoft.com/microsoft-edge/webview2/)（Windows 11 已自带）。下载后建议校验：
 
 ```powershell
-Get-FileHash .\UltraLightBrowser-v2.15.2-Windows-x64.exe -Algorithm SHA256   # 与 SHA256SUMS.txt 对比
+Get-FileHash .\UltraLightBrowser-v2.16.0-Windows-x64.exe -Algorithm SHA256   # 与 SHA256SUMS.txt 对比
 ```
 
 Windows 版在 GitHub 的 Windows 虚拟机上用 Visual Studio 编译，C 运行库静态链接，不用另装 VC++ 运行库。
@@ -531,6 +531,7 @@ tests/                       单元测试、页面资源检查、Windows 界面�
 
 ## 最近更新
 
+- **v2.16.0**：两台内置线路新增 NaiveProxy 协议作为备用：服务器上用 Caddy 伪装成普通 HTTPS 网站（端口 2053），入口地址和 VLESS 线路一样每天更换。自动选线时仍优先用 VLESS，只有 VLESS 全部连不上时才改用 NaiveProxy，之后每小时会尝试换回 VLESS。「我的线路」也可以导入自己的 naive+https:// 链接。NaiveProxy 使用官方客户端（BSD-3-Clause，v154.0.8037.49-5）作为独立小程序随浏览器安装，浏览器关闭时一并退出；Windows 版 exe 约增加 11 MB（zip 压缩包约增加 5 MB），安卓单架构 APK 约增加 3 MB、通用版约增加 10 MB。两台服务器的新协议都已实测连通，原有 VLESS 线路不受影响。
 - **v2.15.2**（日常维护，三端同时发布）：网络组件升级到 Xray-core v26.12.22（上游内部把 TCP 传输改名为 raw，已相应调整），编译器升级到 Go 1.27.5，修复 Go 标准库里 6 个会被调用到的已知漏洞（HTTP/2、net/http、multipart、JSON）；golang.org/x/crypto 0.62.0、x/net 0.65.0。Linux 版 16 个 Rust 依赖补丁更新；广告拦截组件、Linux 版依赖经 cargo audit 检查无漏洞；安卓依赖已是最新。两条内置线路已用新网络组件实测连通。
 - **v2.15.1**：修复 Omarchy（Linux）版打开设置后右侧一片空白：Linux 版与设置页之间的数据格式对不上，页面渲染出错。现在设置页各项都能正常显示和修改；导入线路会先检查链接、测速显示毫秒或失败原因、订阅和推荐扩展能下载并回报结果，「加载已解压的扩展」「安装 .crx / .zip」「导入脚本文件」会弹出文件选择框，用户脚本的安装、停用、删除会保存下来。网页里的确认框、提示框和输入框（删除线路、清除历史记录等用到）以前在 Linux 版不显示、直接当作取消，现在正常弹出。菜单「管理我的线路…」直接跳到「我的线路」。设置页（以及所有网页）的下拉框以前点开后不显示选项列表，现在正常展开、可点选，靠近窗口底部时向上展开；「关闭时移除」一行的说明文字不再被挤成窄条；工具栏「无痕浏览」标签和地址栏文字恢复设计字号并正确居中。
   - 同版继续修复 Omarchy 版：
@@ -666,4 +667,5 @@ tests/                       单元测试、页面资源检查、Windows 界面�
 ## 第三方组件
 
 - 网络组件（`warp/`）使用 [wireguard-go](https://git.zx2c4.com/wireguard-go)（MIT）、[gVisor](https://gvisor.dev) 网络栈（Apache-2.0）和 [Xray-core](https://github.com/XTLS/Xray-core)（MPL-2.0）。WARP 是 Cloudflare 的服务，本项目与 Cloudflare 无关。
+- NaiveProxy 线路使用官方 [NaiveProxy](https://github.com/klzgrad/naiveproxy) 客户端（BSD-3-Clause，基于 Chromium 网络栈），以独立程序运行，未经修改；许可证见 `third_party/naiveproxy/LICENSE`。
 - Linux 版使用 [gtk4-rs](https://gtk-rs.org/)、[pipewire-rs](https://gitlab.freedesktop.org/pipewire/pipewire-rs) 和 Arch Linux 官方 `cef` 包（Chromium Embedded Framework）。
