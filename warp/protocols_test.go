@@ -8,6 +8,10 @@ func TestNewProtocolLinks(t *testing.T) {
 		"anytls://secret@example.com:443/?security=tls&fp=firefox&type=tcp&insecure=0",
 		"tuic://" + testUUID + ":secret@example.com:443?sni=example.com&alpn=h3&congestion_control=bbr&udp_relay_mode=native#t",
 		"tuic://" + testUUID + ":secret@[2001:db8::1]:8443?sni=example.com",
+		// Labels and flags that subscription exporters add (seen in real feeds, 2026-12).
+		"anytls://secret@example.com:443?security=tls&packetEncoding=none&sub_tag=R002-260618&udp=1",
+		"anytls://secret@example.com:443?security=none&username=x&alpn=h2#n",
+		"tuic://" + testUUID + ":secret@example.com:443?sni=example.com&udp=true&sub_tag=M002-260618",
 		"http://example.com:8080",
 		"http://user:pw@192.0.2.1:3128/#name",
 		"https://user:pw@proxy.example.com:443",
@@ -22,8 +26,10 @@ func TestNewProtocolLinks(t *testing.T) {
 		"anytls://secret@example.com:443?insecure=1",       // skips the certificate check
 		"anytls://secret@example.com:443?fp=nonsense",      // unknown fingerprint
 		"anytls://secret@example.com:443?security=reality", // not TLS
-		"tuic://secret@example.com:443",                    // v4 token / no UUID
-		"tuic://" + testUUID + "@example.com:443",          // no password
+		"anytls://secret@example.com:443?obfs=salamander",  // unknown params that may matter stay refused
+		"anytls://secret@example.com:443?allowInsecure=1&sub_tag=x",
+		"tuic://secret@example.com:443",           // v4 token / no UUID
+		"tuic://" + testUUID + "@example.com:443", // no password
 		"tuic://" + testUUID + ":pw@example.com:443?allow_insecure=1",
 		"tuic://" + testUUID + ":pw@example.com:443?disable_sni=1",
 		"tuic://" + testUUID + ":pw@example.com:443?congestion_control=brutal",

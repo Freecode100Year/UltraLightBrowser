@@ -84,16 +84,22 @@ func parseAnyTLS(link string) (*anytlsProfile, error) {
 				return nil, fmt.Errorf("不支持跳过证书验证的线路")
 			}
 		case "security":
-			if val != "" && !strings.EqualFold(val, "tls") {
+			// AnyTLS always runs over TLS with a checked certificate; some exporters write
+			// security=none for it anyway. Anything else (reality, ...) is a different setup.
+			if val != "" && !strings.EqualFold(val, "tls") && !strings.EqualFold(val, "none") {
 				return nil, fmt.Errorf("AnyTLS 只能使用 TLS")
 			}
 		case "type":
 			if val != "" && !strings.EqualFold(val, "tcp") {
 				return nil, fmt.Errorf("AnyTLS 只支持 TCP 传输")
 			}
-		case "alpn", "udp":
-			// ALPN comes from the fingerprint; UDP is not relayed here.
+		case "alpn", "udp", "packetencoding", "username":
+			// ALPN comes from the fingerprint; UDP (and its packet encoding) is not relayed
+			// here; AnyTLS has no user name, only the password.
 		default:
+			if isLabelParam(k) {
+				continue
+			}
 			return nil, fmt.Errorf("暂不支持线路参数 %s", k)
 		}
 	}

@@ -113,7 +113,12 @@ func parseTUIC(link string) (*tuicProfile, error) {
 			if val != "" && val != "5" {
 				return nil, fmt.Errorf("只支持 TUIC v5")
 			}
+		case "udp":
+			// Clash-style "UDP allowed" flag; the browser only sends TCP through the line.
 		default:
+			if isLabelParam(k) {
+				continue
+			}
 			return nil, fmt.Errorf("暂不支持线路参数 %s", k)
 		}
 	}
@@ -125,6 +130,16 @@ func parseTUIC(link string) (*tuicProfile, error) {
 		p.sni = p.host
 	}
 	return p, nil
+}
+
+// isLabelParam reports query keys that only name or group a node in a subscription
+// (sub_tag=R002-260618, remarks=...). They change nothing about the connection.
+func isLabelParam(k string) bool {
+	switch strings.ToLower(k) {
+	case "sub_tag", "subtag", "tag", "remarks", "remark", "name", "group", "emoji":
+		return true
+	}
+	return false
 }
 
 type tuicLineEngine struct {
