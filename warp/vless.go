@@ -111,6 +111,12 @@ func startInst(link string) (lineEngine, string, error) {
 	if isNaiveLink(link) {
 		return startNaive(link)
 	}
+	if isAnyTLSLink(link) {
+		return startAnyTLS(link)
+	}
+	if isTUICLink(link) {
+		return startTUIC(link)
+	}
 	cfg, server, err := lineConfigForStart(link)
 	if err != nil {
 		return nil, "", err

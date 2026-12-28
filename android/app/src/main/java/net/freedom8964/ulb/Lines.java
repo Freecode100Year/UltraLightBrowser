@@ -246,6 +246,9 @@ final class Lines {
             case "ss": return "Shadowsocks";
             case "hysteria2": case "hy2": return "Hysteria2";
             case "naive+https": return "NaiveProxy";
+            case "anytls": return "AnyTLS";
+            case "http": return "HTTP";
+            case "https": return "HTTPS";
             case "tuic": return "TUIC";
             case "wireguard": return "WireGuard";
             case "socks": case "socks5": case "socks5h": return "SOCKS5";

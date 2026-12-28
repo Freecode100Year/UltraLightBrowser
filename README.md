@@ -9,13 +9,13 @@
 </p>
 
 <p align="center">
-  <a href="https://dl.freedom8964.com/"><img src="https://img.shields.io/badge/下载-v2.16.1-blue" alt="下载"></a>
+  <a href="https://dl.freedom8964.com/"><img src="https://img.shields.io/badge/下载-v2.17.0-blue" alt="下载"></a>
   <a href="https://github.com/Freecode100Year/UltraLightBrowser"><img src="https://img.shields.io/badge/源码-GitHub-181717?logo=github" alt="GitHub"></a>
   <a href="https://gitlab.com/sj9292008133/UltraLightBrowser"><img src="https://img.shields.io/badge/源码-GitLab-fc6d26?logo=gitlab" alt="GitLab"></a>
   <img src="https://img.shields.io/badge/Windows-10%20%7C%2011%20x64-0078d4?logo=windows" alt="Windows">
   <img src="https://img.shields.io/badge/Linux-Arch%20%7C%20Omarchy-1793d1?logo=archlinux" alt="Linux">
   <img src="https://img.shields.io/badge/Android-8.0%2B%20(测试版)-3ddc84?logo=android" alt="Android">
-  <a href="LICENSE"><img src="https://img.shields.io/badge/License-MIT-green" alt="MIT"></a>
+  <a href="LICENSE"><img src="https://img.shields.io/badge/License-GPL--3.0-green" alt="GPL-3.0"></a>
 </p>
 
 <p align="center">
@@ -63,7 +63,7 @@ UltraLightBrowser 把这些问题放在一个浏览器里解决：**不用安装
 | :--- | :--- | :--- |
 | **安装** | 单个约 36MB 的 exe，双击运行，不要管理员权限，程序本身不写注册表；exe 可放在 U 盘里到别的电脑上运行（资料存在那台电脑的 `%LOCALAPPDATA%`） | 需要安装，占用数百 MB，后台常驻更新服务 |
 | **账号** | 没有账号，不登录任何服务 | 鼓励登录 Google 账号，同步书签、历史、密码 |
-| **上网线路** | 内置 Cloudflare WARP（默认开启）和公共线路；可添加自己的线路和订阅（VLESS / Trojan / VMess / Shadowsocks / Hysteria2 / NaiveProxy），可自动选最快；只有浏览器走线路，其他程序不受影响 | 没有内置线路，只能用系统代理或另装 VPN（通常接管整台电脑） |
+| **上网线路** | 内置 Cloudflare WARP（默认开启）和公共线路；可添加自己的线路和订阅（VLESS / Trojan / VMess / Shadowsocks / Hysteria2 / NaiveProxy / AnyTLS / TUIC / SOCKS5 / HTTP），可自动选最快；只有浏览器走线路，其他程序不受影响 | 没有内置线路，只能用系统代理或另装 VPN（通常接管整台电脑） |
 | **扩展和脚本** | 可加载 Chrome / Edge 扩展（文件夹或 .crx / .zip），内置推荐扩展一键安装，可导入油猴用户脚本 | 扩展要从商店安装 |
 | **线路断开时** | 我的线路断开一律不联网；WARP 可设为断开时阻止联网 | 代理断开就直接连接，不会提醒 |
 | **DNS** | 开启线路时域名在线路内解析，运营商看不到你访问了哪些域名；解析不到也不会退回本机 DNS | 使用系统 DNS，或可选的“安全 DNS” |
@@ -101,7 +101,7 @@ UltraLightBrowser 把这些问题放在一个浏览器里解决：**不用安装
 需要 Windows 10/11 x64 和 [WebView2 Runtime](https://developer.microsoft.com/microsoft-edge/webview2/)（Windows 11 已自带）。下载后建议校验：
 
 ```powershell
-Get-FileHash .\UltraLightBrowser-v2.16.1-Windows-x64.exe -Algorithm SHA256   # 与 SHA256SUMS.txt 对比
+Get-FileHash .\UltraLightBrowser-v2.17.0-Windows-x64.exe -Algorithm SHA256   # 与 SHA256SUMS.txt 对比
 ```
 
 Windows 版在 GitHub 的 Windows 虚拟机上用 Visual Studio 编译，C 运行库静态链接，不用另装 VC++ 运行库。
@@ -531,6 +531,7 @@ tests/                       单元测试、页面资源检查、Windows 界面�
 
 ## 最近更新
 
+- **v2.17.0**：「我的线路」新增三种协议：AnyTLS（anytls://）、TUIC v5（tuic://）和 HTTP / HTTPS 代理（http:// / https://，要写明端口，避免把普通网址当成代理）。AnyTLS 和 TUIC 使用 mihomo（Clash Meta 内核）的协议代码，AnyTLS 的 TLS 用 Xray 已有的 uTLS（Chrome 指纹），网络组件只增加约 3.4 MB。TUIC 的 UDP 连接由本程序直接打开，不需要网络接口监控，安卓应用里也能用（以前 sing-box 的 TUIC 在安卓上发不出数据）。证书校验始终开启。为此本项目许可证从 MIT 改为 GPL-3.0。三种协议都已和 sing-box 服务端实测连通（错误密码、错误证书会被拒绝）。内置线路不变。
 - **v2.16.1**（日常维护，三端同时发布）：两台内置线路服务器的代理程序 Xray 从 26.11.9 升级到 26.12.22（与浏览器内置的网络组件同版本），VLESS 和 NaiveProxy 线路升级后都已实测连通。Linux 版和 Windows 共用核心的 Rust 依赖小版本更新，其中 field-offset 0.3.7 已被作者撤回，升级到 0.3.8；cargo audit 无漏洞。Go 依赖、NaiveProxy 客户端、安卓依赖都已是最新，govulncheck 无会被调用到的漏洞。
 - **v2.16.0**：两台内置线路新增 NaiveProxy 协议作为备用：服务器上用 Caddy 伪装成普通 HTTPS 网站（端口 2053），入口地址和 VLESS 线路一样每天更换。自动选线时仍优先用 VLESS，只有 VLESS 全部连不上时才改用 NaiveProxy，之后每小时会尝试换回 VLESS。「我的线路」也可以导入自己的 naive+https:// 链接。NaiveProxy 使用官方客户端（BSD-3-Clause，v154.0.8037.49-5）作为独立小程序随浏览器安装，浏览器关闭时一并退出；Windows 版 exe 约增加 11 MB（zip 压缩包约增加 5 MB），安卓单架构 APK 约增加 3 MB、通用版约增加 10 MB。两台服务器的新协议都已实测连通，原有 VLESS 线路不受影响。
 - **v2.15.2**（日常维护，三端同时发布）：网络组件升级到 Xray-core v26.12.22（上游内部把 TCP 传输改名为 raw，已相应调整），编译器升级到 Go 1.27.5，修复 Go 标准库里 6 个会被调用到的已知漏洞（HTTP/2、net/http、multipart、JSON）；golang.org/x/crypto 0.62.0、x/net 0.65.0。Linux 版 16 个 Rust 依赖补丁更新；广告拦截组件、Linux 版依赖经 cargo audit 检查无漏洞；安卓依赖已是最新。两条内置线路已用新网络组件实测连通。
@@ -663,10 +664,11 @@ tests/                       单元测试、页面资源检查、Windows 界面�
 
 ## 许可证
 
-[MIT](LICENSE)。阅读器使用 [Mozilla Readability](https://github.com/mozilla/readability)（Apache-2.0，见 `ui/vendor/Readability-LICENSE.md`）。Safari 是 Apple Inc. 的商标，本项目与 Apple 无关；Dolby、Dolby Atmos 为其权利人的商标。
+从 v2.17.0 起为 [GPL-3.0](LICENSE)（GNU 通用公共许可证第 3 版或更新版本；v2.16.1 及以前的版本仍是 MIT）。改为 GPL 是为了直接使用 mihomo 的 AnyTLS 和 TUIC 代码。任何人都可以使用、修改和再发布本项目，但发布修改版时必须同样以 GPL-3.0 公开源码。阅读器使用 [Mozilla Readability](https://github.com/mozilla/readability)（Apache-2.0，见 `ui/vendor/Readability-LICENSE.md`）。Safari 是 Apple Inc. 的商标，本项目与 Apple 无关；Dolby、Dolby Atmos 为其权利人的商标。
 
 ## 第三方组件
 
 - 网络组件（`warp/`）使用 [wireguard-go](https://git.zx2c4.com/wireguard-go)（MIT）、[gVisor](https://gvisor.dev) 网络栈（Apache-2.0）和 [Xray-core](https://github.com/XTLS/Xray-core)（MPL-2.0）。WARP 是 Cloudflare 的服务，本项目与 Cloudflare 无关。
+- AnyTLS 和 TUIC 线路使用 [mihomo](https://github.com/MetaCubeX/mihomo)（Clash Meta 内核，GPL-3.0）的 `transport/anytls`（会话与填充）和 `transport/tuic`（TUIC v5 与其 QUIC 分支 metacubex/quic-go），作为 Go 依赖引入，未经修改。
 - NaiveProxy 线路使用官方 [NaiveProxy](https://github.com/klzgrad/naiveproxy) 客户端（BSD-3-Clause，基于 Chromium 网络栈），以独立程序运行，未经修改；许可证见 `third_party/naiveproxy/LICENSE`。
 - Linux 版使用 [gtk4-rs](https://gtk-rs.org/)、[pipewire-rs](https://gitlab.freedesktop.org/pipewire/pipewire-rs) 和 Arch Linux 官方 `cef` 包（Chromium Embedded Framework）。

@@ -135,12 +135,12 @@ function linesSection() {
       L.lines.length || L.subs.length ? null : el("div", { class: "empty", text: "还没有线路。点“导入链接…”粘贴分享链接，或“添加订阅…”。" }),
       el("small", { class: "muted", style: { display: "block", padding: "10px 4px 0" },
         text: "支持 vless://、trojan://、vmess://、ss:// 分享链接，传输方式 TCP / WebSocket / HTTPUpgrade / XHTTP / gRPC，安全 TLS / REALITY。" +
-          "也支持 hysteria2:// / hy2://（可带 Salamander 混淆）、naive+https://（NaiveProxy）、socks5://（可带账号密码，加 security=tls 可套 TLS）和 gRPC 传输。暂不支持 TUIC、跳过证书验证的链接。" +
+          "也支持 hysteria2:// / hy2://（可带 Salamander 混淆）、naive+https://（NaiveProxy）、anytls://（AnyTLS）、tuic://（TUIC v5）、socks5://（可带账号密码，加 security=tls 可套 TLS）、http:// / https://（HTTP 代理，要写明端口）和 gRPC 传输。不支持跳过证书验证的链接。" +
           (isLinux() ? "线路和订阅加密保存在本机，只有当前用户能读取。" : "线路和订阅经 Windows 加密保存在本机，只有当前 Windows 账户能读取。") + restartNote + "。" })));
 }
 
 async function importLinks() {
-  const r = await ULB.modal("导入线路链接", [{ name: "text", label: "每行一条分享链接（vless:// trojan:// vmess:// ss:// hysteria2:// hy2:// naive+https:// socks5://）", multiline: true, rows: 8, required: true }], "导入");
+  const r = await ULB.modal("导入线路链接", [{ name: "text", label: "每行一条分享链接（vless:// trojan:// vmess:// ss:// hysteria2:// hy2:// naive+https:// anytls:// tuic:// socks5:// http:// https://）", multiline: true, rows: 8, required: true }], "导入");
   if (!r || !r.text) return;
   toast("正在检查链接…");
   try {

@@ -3,7 +3,6 @@ package main
 // NaiveProxy lines. The official NaiveProxy client (BSD-3-Clause, Chromium's
 // network stack, so its TLS looks like Chrome's) runs as a child process with
 // a SOCKS5 listener on 127.0.0.1; the helper sends every connection there.
-// Keeping it a separate program keeps this helper free of GPL code.
 //
 // Link: naive+https://<user>:<pass>@<domain>:<port>?addr=<server IP>&rotate6=<its /64>&rid=<id>#name
 //   domain   name on the server's certificate (also the SNI)
@@ -45,6 +44,14 @@ type naiveProfile struct {
 func checkLink(link string) error {
 	if isNaiveLink(link) {
 		_, err := parseNaive(link)
+		return err
+	}
+	if isAnyTLSLink(link) {
+		_, err := parseAnyTLS(link)
+		return err
+	}
+	if isTUICLink(link) {
+		_, err := parseTUIC(link)
 		return err
 	}
 	_, _, err := parseLink(link)

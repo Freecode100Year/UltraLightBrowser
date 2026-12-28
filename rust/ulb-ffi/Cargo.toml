@@ -2,7 +2,7 @@
 name = "ulb_ffi"
 version = "0.1.0"
 edition = "2021"
-license = "MIT"
+license = "GPL-3.0-or-later"
 
 # The single Rust static library linked into the Windows executable. It exposes a
 # small C ABI over `ulb-core` (the logic shared with the Linux port) and the

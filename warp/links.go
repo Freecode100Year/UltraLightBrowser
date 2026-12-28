@@ -23,6 +23,7 @@ import (
 	"github.com/xtls/xray-core/common/protocol"
 	"github.com/xtls/xray-core/common/serial"
 	"github.com/xtls/xray-core/core"
+	httpproxy "github.com/xtls/xray-core/proxy/http"
 	"github.com/xtls/xray-core/proxy/shadowsocks"
 	ss2022 "github.com/xtls/xray-core/proxy/shadowsocks_2022"
 	"github.com/xtls/xray-core/proxy/socks"
@@ -34,9 +35,9 @@ import (
 	"github.com/xtls/xray-core/transport/internet"
 	grpcTransport "github.com/xtls/xray-core/transport/internet/grpc"
 	"github.com/xtls/xray-core/transport/internet/httpupgrade"
+	_ "github.com/xtls/xray-core/transport/internet/raw"
 	"github.com/xtls/xray-core/transport/internet/reality"
 	"github.com/xtls/xray-core/transport/internet/splithttp"
-	_ "github.com/xtls/xray-core/transport/internet/raw"
 	"github.com/xtls/xray-core/transport/internet/tls"
 	"github.com/xtls/xray-core/transport/internet/websocket"
 )
@@ -65,7 +66,7 @@ func queryParams(raw string) (params, error) {
 // returns the server as host:port.
 func parseLink(link string) (*core.Config, string, error) {
 	scheme, _, hasScheme := strings.Cut(strings.ToLower(strings.TrimSpace(link)), "://")
-	if hasScheme && (scheme == "hysteria2" || scheme == "hy2" || scheme == "tuic") {
+	if hasScheme && (scheme == "hysteria2" || scheme == "hy2") {
 		p, err := parseQUICLine(link)
 		if err != nil {
 			return nil, "", err
@@ -111,6 +112,8 @@ func parseShare(link string) (proxy *serial.TypedMessage, stream *internet.Strea
 		return parseSS(link)
 	case "socks", "socks5", "socks5h":
 		return parseSocks(link)
+	case "http", "https":
+		return parseHTTPProxy(link)
 	case "wireguard":
 		return nil, nil, "", 0, fmt.Errorf("WireGuard 配置应通过文件导入")
 	}
@@ -208,6 +211,51 @@ func parseSocks(link string) (*serial.TypedMessage, *internet.StreamConfig, stri
 	}
 	out := &socks.ClientConfig{Server: server}
 	return serial.ToTypedMessage(out), stream, host, port, nil
+}
+
+// http://[user:pass@]host:port and https://[user:pass@]host:port: an HTTP proxy
+// (CONNECT), https:// over TLS. Plain http:// is not encrypted, like socks5://.
+// The port must be written out and nothing may follow it, so a web page or
+// subscription address is never taken for a proxy.
+func parseHTTPProxy(link string) (*serial.TypedMessage, *internet.StreamConfig, string, int, error) {
+	u, err := url.Parse(link)
+	if err != nil {
+		return nil, nil, "", 0, fmt.Errorf("HTTP 代理链接格式不正确")
+	}
+	if (u.Path != "" && u.Path != "/") || u.Opaque != "" {
+		return nil, nil, "", 0, fmt.Errorf("这是网址，不是 HTTP 代理链接（应为 http://主机:端口）")
+	}
+	if u.Port() == "" {
+		return nil, nil, "", 0, fmt.Errorf("HTTP 代理链接要写明端口（http://主机:端口）")
+	}
+	host, port, err := hostPort(u)
+	if err != nil {
+		return nil, nil, "", 0, err
+	}
+	p, err := queryParams(u.RawQuery)
+	if err != nil {
+		return nil, nil, "", 0, err
+	}
+	security := "none"
+	if strings.EqualFold(u.Scheme, "https") {
+		security = "tls"
+		if s := p.get("security"); s != "" && s != "tls" {
+			return nil, nil, "", 0, fmt.Errorf("https:// 代理只能使用 TLS")
+		}
+	}
+	stream, err := streamConfig(p, host, security)
+	if err != nil {
+		return nil, nil, "", 0, err
+	}
+	server := &protocol.ServerEndpoint{
+		Address: xnet.NewIPOrDomain(xnet.ParseAddress(host)),
+		Port:    uint32(port),
+	}
+	if u.User != nil && u.User.Username() != "" {
+		pass, _ := u.User.Password()
+		server.User = &protocol.User{Account: serial.ToTypedMessage(&httpproxy.Account{Username: u.User.Username(), Password: pass})}
+	}
+	return serial.ToTypedMessage(&httpproxy.ClientConfig{Server: server}), stream, host, port, nil
 }
 
 func parseTrojan(link string) (*serial.TypedMessage, *internet.StreamConfig, string, int, error) {

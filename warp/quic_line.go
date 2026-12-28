@@ -41,8 +41,8 @@ func parseQUICLine(raw string) (*quicLineProfile, error) {
 		return nil, fmt.Errorf("线路参数格式不正确")
 	}
 	scheme := strings.ToLower(u.Scheme)
-	if scheme != "hysteria2" && scheme != "hy2" && scheme != "tuic" {
-		return nil, fmt.Errorf("不是 Hysteria2 或 TUIC 链接")
+	if scheme != "hysteria2" && scheme != "hy2" {
+		return nil, fmt.Errorf("不是 Hysteria2 链接")
 	}
 	port, err := strconv.Atoi(u.Port())
 	if err != nil || port < 1 || port > 65535 {
@@ -50,7 +50,7 @@ func parseQUICLine(raw string) (*quicLineProfile, error) {
 	}
 	p := &quicLineProfile{scheme: scheme, server: u.Hostname(), port: uint16(port), sni: strings.TrimSpace(query.Get("sni"))}
 	allowed := map[string]bool{"sni": true}
-	if scheme == "hysteria2" || scheme == "hy2" {
+	{
 		if u.User == nil {
 			return nil, fmt.Errorf("Hysteria2 链接缺少密码")
 		}
@@ -70,10 +70,6 @@ func parseQUICLine(raw string) (*quicLineProfile, error) {
 		if (query.Get("obfs") == "") != (p.obfsPassword == "") {
 			return nil, fmt.Errorf("Hysteria2 混淆类型与密码必须同时填写")
 		}
-	} else {
-		// TUIC would need sing-box: ~18 MB more, and on Android it cannot send at
-		// all (its interface monitor needs netlink, which apps are refused).
-		return nil, fmt.Errorf("暂不支持 TUIC 线路，请改用 Hysteria2、VLESS 或 Trojan")
 	}
 	for k := range query {
 		if !allowed[k] {
