@@ -9,7 +9,7 @@
 </p>
 
 <p align="center">
-  <a href="https://dl.freedom8964.com/"><img src="https://img.shields.io/badge/下载-v2.17.1-blue" alt="下载"></a>
+  <a href="https://dl.freedom8964.com/"><img src="https://img.shields.io/badge/下载-v2.17.2-blue" alt="下载"></a>
   <a href="https://github.com/Freecode100Year/UltraLightBrowser"><img src="https://img.shields.io/badge/源码-GitHub-181717?logo=github" alt="GitHub"></a>
   <a href="https://gitlab.com/sj9292008133/UltraLightBrowser"><img src="https://img.shields.io/badge/源码-GitLab-fc6d26?logo=gitlab" alt="GitLab"></a>
   <img src="https://img.shields.io/badge/Windows-10%20%7C%2011%20x64-0078d4?logo=windows" alt="Windows">
@@ -101,7 +101,7 @@ UltraLightBrowser 把这些问题放在一个浏览器里解决：**不用安装
 需要 Windows 10/11 x64 和 [WebView2 Runtime](https://developer.microsoft.com/microsoft-edge/webview2/)（Windows 11 已自带）。下载后建议校验：
 
 ```powershell
-Get-FileHash .\UltraLightBrowser-v2.17.1-Windows-x64.exe -Algorithm SHA256   # 与 SHA256SUMS.txt 对比
+Get-FileHash .\UltraLightBrowser-v2.17.2-Windows-x64.exe -Algorithm SHA256   # 与 SHA256SUMS.txt 对比
 ```
 
 Windows 版在 GitHub 的 Windows 虚拟机上用 Visual Studio 编译，C 运行库静态链接，不用另装 VC++ 运行库。
@@ -531,6 +531,14 @@ tests/                       单元测试、页面资源检查、Windows 界面�
 
 ## 最近更新
 
+- **v2.17.2**（安卓版修复；Windows 版和 Linux 版功能不变）：
+  - 修复所有 `http://` 网页都打不开（ERR_CLEARTEXT_NOT_PERMITTED）。
+  - 地址栏输入 `2026`、`3.14`、`cafe` 这类内容时改为搜索，以前会当成网址一直转圈；`example.com:8080`、`example.com?q=1` 现在能识别为网址；局域网地址（如 `192.168.1.1`）默认用 http 打开。
+  - 从最近任务划掉或被系统结束后，再次打开时先清除上次留下的 Cookie、网站数据和缓存；以前只有正常退出才清除。
+  - 在后台被系统回收后，回来时恢复原来的标签页；网页进程崩溃时只重新载入网页，不再整个浏览器退出。
+  - 用户脚本可以在 GitHub 等禁止 eval 的网站上运行；`@noframes` 下一行的 `@match` 不再丢失；选择 `.js` 文件时不再因手机识别的文件类型不同而选不中。
+  - 安卓 8–10 上键盘不再盖住地址栏；线路没连上时输入网址会提示，连上后自动打开；切换到直接连接后自动重新载入失败的网页。
+  - 在安卓 13（Waydroid）和安卓 9、16 模拟器上测试，没有在真机上测试。
 - **v2.17.1**：「我的线路」导入 AnyTLS 和 TUIC 链接时，不再因为订阅里附带的标签参数（如 sub_tag、packetEncoding、username、udp，以及 security=none）而拒绝导入；这些参数只是节点名称或用不到的设置，不影响连接。会影响安全的参数照旧拒绝（例如跳过证书验证 insecure / allowInsecure）。用公开节点汇总站（vpn.freedom8964.com）当前的 38 个 AnyTLS / TUIC 节点实测：以前全部导入失败，现在除了 28 个要求跳过证书验证、1 个端口错误的，其余 9 个都能导入；这 9 个目前已失效（域名已不存在或服务器不回应），用 sing-box 测试结果相同。
 - **v2.17.0**：「我的线路」新增三种协议：AnyTLS（anytls://）、TUIC v5（tuic://）和 HTTP / HTTPS 代理（http:// / https://，要写明端口，避免把普通网址当成代理）。AnyTLS 和 TUIC 使用 mihomo（Clash Meta 内核）的协议代码，AnyTLS 的 TLS 用 Xray 已有的 uTLS（Chrome 指纹），网络组件只增加约 3.4 MB。TUIC 的 UDP 连接由本程序直接打开，不需要网络接口监控，安卓应用里也能用（以前 sing-box 的 TUIC 在安卓上发不出数据）。证书校验始终开启。为此本项目许可证从 MIT 改为 GPL-3.0。三种协议都已和 sing-box 服务端实测连通（错误密码、错误证书会被拒绝）。内置线路不变。
 - **v2.16.1**（日常维护，三端同时发布）：两台内置线路服务器的代理程序 Xray 从 26.11.9 升级到 26.12.22（与浏览器内置的网络组件同版本），VLESS 和 NaiveProxy 线路升级后都已实测连通。Linux 版和 Windows 共用核心的 Rust 依赖小版本更新，其中 field-offset 0.3.7 已被作者撤回，升级到 0.3.8；cargo audit 无漏洞。Go 依赖、NaiveProxy 客户端、安卓依赖都已是最新，govulncheck 无会被调用到的漏洞。

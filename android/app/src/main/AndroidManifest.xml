@@ -10,6 +10,7 @@
         android:theme="@style/AppTheme"
         android:allowBackup="false"
         android:extractNativeLibs="true"
+        android:usesCleartextTraffic="true"
         android:supportsRtl="true">
         <!-- No usage statistics from the WebView to Google. -->
         <meta-data android:name="android.webkit.WebView.MetricsOptOut" android:value="true" />

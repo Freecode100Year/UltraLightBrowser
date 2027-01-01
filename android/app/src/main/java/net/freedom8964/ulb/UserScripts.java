@@ -36,7 +36,7 @@ final class UserScripts {
     }
 
     private static final Pattern META = Pattern.compile("(?s)// ==UserScript==\\s*(.*?)// ==/UserScript==");
-    private static final Pattern FIELD = Pattern.compile("(?m)^\\s*//\\s*@(\\S+)\\s+(.+?)\\s*$");
+    private static final Pattern FIELD = Pattern.compile("(?m)^[ \\t]*//[ \\t]*@(\\S+)[ \\t]+(\\S.*?)[ \\t\\r]*$");
     private final SharedPreferences prefs;
     private final List<Entry> entries = new ArrayList<>();
     private final Map<WebView, List<ScriptHandler>> installed = new HashMap<>();
@@ -119,13 +119,14 @@ final class UserScripts {
         try {
             cfg.put("id", e.id);
             cfg.put("name", e.name);
-            cfg.put("source", e.source);
             cfg.put("matches", new JSONArray(rules(e.source, "match", "include")));
             cfg.put("excludes", new JSONArray(rules(e.source, "exclude", "exclude-match")));
             cfg.put("runAt", value(e.source, "run-at", "document-idle"));
             cfg.put("noframes", hasTag(e.source, "noframes"));
         } catch (Exception ignored) { }
-        return "(function(c){try{" +
+        // The script's text goes in as a function: sites whose Content-Security-Policy forbids
+        // eval (GitHub and many more) would block new Function(text).
+        return "(function(c,script){try{" +
             "var u=location.href;"+
             "if(c.noframes&&window.top!==window.self)return;"+
             "function glob(p){if(p.charAt(0)==='/')return new RegExp(p.slice(1,p.lastIndexOf('/'))).test(u);"+
@@ -136,11 +137,12 @@ final class UserScripts {
             "var api={GM_info:{script:{name:c.name}},GM_getValue:function(k,d){return k in vals?vals[k]:d},"+
             "GM_setValue:function(k,v){vals[k]=v;localStorage.setItem('__ulb_gm_'+c.id,JSON.stringify(vals))},"+
             "GM_deleteValue:function(k){delete vals[k];localStorage.setItem('__ulb_gm_'+c.id,JSON.stringify(vals))},"+
-            "GM_addStyle:function(s){var e=document.createElement('style');e.textContent=s;(document.head||document.documentElement).appendChild(e);return e}};"+
-            "new Function('GM_info','GM_getValue','GM_setValue','GM_deleteValue','GM_addStyle',c.source)(api.GM_info,api.GM_getValue,api.GM_setValue,api.GM_deleteValue,api.GM_addStyle);"+
+            "GM_addStyle:function(s){var e=document.createElement('style');e.textContent=s;(document.head||document.documentElement).appendChild(e);"+
+            "if(!e.sheet)try{var z=new CSSStyleSheet();z.replaceSync(s);document.adoptedStyleSheets=document.adoptedStyleSheets.concat(z)}catch(x){}return e}};"+
+            "script.call(window,api.GM_info,api.GM_getValue,api.GM_setValue,api.GM_deleteValue,api.GM_addStyle);"+
             "}catch(e){console.error('[UltraLight user script '+c.name+']',e)}}"+
             "if(c.runAt==='document-start')run();else if(c.runAt==='document-end'){if(document.readyState==='loading')document.addEventListener('DOMContentLoaded',run,{once:true});else run()}else{if(document.readyState==='complete')setTimeout(run,0);else window.addEventListener('load',run,{once:true})}"+
-            "}catch(e){console.error('[UltraLight user script]',e)}})(" + cfg.toString() + ");";
+            "}catch(e){console.error('[UltraLight user script]',e)}})(" + cfg.toString() + ",function(GM_info,GM_getValue,GM_setValue,GM_deleteValue,GM_addStyle){\n" + e.source + "\n});";
     }
 
     private List<String> rules(String source, String... wanted) {

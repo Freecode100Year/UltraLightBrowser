@@ -62,7 +62,7 @@ final class LinesDialog {
         list = new LinearLayout(act);
         list.setOrientation(LinearLayout.VERTICAL);
         scroll.addView(list);
-        col.addView(scroll, new LinearLayout.LayoutParams(-1, dp(380)));
+        col.addView(scroll, new LinearLayout.LayoutParams(-1, Math.min(dp(380), act.getResources().getDisplayMetrics().heightPixels * 2 / 5)));
         TextView hint = new TextView(act);
         hint.setText("支持 VLESS、Trojan、VMess、Shadowsocks、Hysteria2（hysteria2:// / hy2://）、NaiveProxy（naive+https://）、AnyTLS（anytls://）、TUIC v5（tuic://）、SOCKS5（socks5://）、HTTP 代理（http:// / https://，要写明端口）。" +
             "传输支持 TCP / WebSocket / HTTPUpgrade / XHTTP / gRPC，安全 TLS / REALITY；证书校验始终开启。" +

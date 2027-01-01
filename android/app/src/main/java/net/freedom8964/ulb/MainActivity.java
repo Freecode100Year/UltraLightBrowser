@@ -76,6 +76,8 @@ public class MainActivity extends Activity implements Helper.Listener {
         WebView view;
         String title = "";
         Bitmap thumb;
+        String url;      // the last page shown, to bring it back
+        String asleep;   // a page to load when the tab is opened (restored, or its renderer died)
         boolean failed;  // the last page load failed (e.g. while the line was still connecting)
     }
 
@@ -117,8 +119,12 @@ public class MainActivity extends Activity implements Helper.Listener {
         if ((getApplicationInfo().flags & android.content.pm.ApplicationInfo.FLAG_DEBUGGABLE) != 0) {
             WebView.setWebContentsDebuggingEnabled(true);
         }
-        String start = urlFromIntent(getIntent());
-        newTab(start != null ? start : HOME, true);
+        // A fresh start: remove what a session that Android killed (or a swipe in the
+        // recent apps) left behind, as it had no chance to clean up.
+        if (state == null) clearSiteData();
+        String start = state == null ? urlFromIntent(getIntent()) : null;
+        if (state == null || !restoreTabs(state)) newTab(start != null ? start : HOME, true);
+        if (state == null) current.view.clearCache(true);
         startNetwork();
         if (Build.VERSION.SDK_INT >= 33) {
             getOnBackInvokedDispatcher().registerOnBackInvokedCallback(
@@ -131,6 +137,34 @@ public class MainActivity extends Activity implements Helper.Listener {
         super.onNewIntent(intent);
         String url = urlFromIntent(intent);
         if (url != null) newTab(url, true);
+    }
+
+    /** Android may close the app in the background; its tabs come back with it. */
+    @Override
+    protected void onSaveInstanceState(Bundle out) {
+        super.onSaveInstanceState(out);
+        ArrayList<String> urls = new ArrayList<>(), titles = new ArrayList<>();
+        for (Tab t : tabs) {
+            String url = t.asleep != null ? t.asleep : t.url;
+            for (Object[] p : pending) if (p[0] == t) url = (String) p[1];
+            urls.add(url == null || url.length() > 4000 ? HOME : url);
+            titles.add(t.title == null || t.title.length() > 200 ? "" : t.title);
+        }
+        out.putStringArrayList("urls", urls);
+        out.putStringArrayList("titles", titles);
+        out.putInt("current", tabs.indexOf(current));
+    }
+
+    private boolean restoreTabs(Bundle state) {
+        ArrayList<String> urls = state.getStringArrayList("urls"), titles = state.getStringArrayList("titles");
+        if (urls == null || titles == null || urls.isEmpty()) return false;
+        for (int i = 0; i < urls.size(); i++) {
+            Tab t = newTab(null, false);
+            t.asleep = urls.get(i);
+            t.title = titles.get(i);
+        }
+        activate(tabs.get(Math.max(0, Math.min(state.getInt("current"), tabs.size() - 1))));
+        return true;
     }
 
     @Override
@@ -174,14 +208,18 @@ public class MainActivity extends Activity implements Helper.Listener {
 
     /** Like closing the desktop browser: cookies, site data, cache and history go. */
     private void clearEverything() {
-        CookieManager.getInstance().removeAllCookies(null);
-        CookieManager.getInstance().flush();
-        WebStorage.getInstance().deleteAllData();
+        clearSiteData();
         for (Tab t : tabs) {
             t.view.clearCache(true);
             t.view.clearHistory();
             t.view.clearFormData();
         }
+    }
+
+    private void clearSiteData() {
+        CookieManager.getInstance().removeAllCookies(null);
+        CookieManager.getInstance().flush();
+        WebStorage.getInstance().deleteAllData();
     }
 
     // ------------------------------------------------------------------ network
@@ -238,10 +276,18 @@ public class MainActivity extends Activity implements Helper.Listener {
             proxyReady = true;
             // Wait for the line to come up before the first page; a page loaded now
             // would only fail. After 30 s load anyway so the error shows.
-            if (netUp) flushPending();
-            else root.postDelayed(this::flushPending, 30000);
+            if (netUp) {
+                flushPending();
+                if (netMode.equals("direct")) reloadFailed();
+            }
+            else {
+                root.removeCallbacks(flushLate);
+                root.postDelayed(flushLate, 30000);
+            }
         });
     }
+
+    private final Runnable flushLate = this::flushPending;
 
     private void flushPending() {
         if (!proxyReady) return;
@@ -250,6 +296,12 @@ public class MainActivity extends Activity implements Helper.Listener {
             if (tabs.contains(t)) t.view.loadUrl((String) p[1]);
         }
         pending.clear();
+        refreshBar();
+    }
+
+    private String pendingUrl(Tab t) {
+        for (Object[] p : pending) if (p[0] == t) return (String) p[1];
+        return null;
     }
 
     @Override
@@ -260,12 +312,14 @@ public class MainActivity extends Activity implements Helper.Listener {
         updateStatus();
         if (up) flushPending();
         // Pages that failed while the line was down load again now.
-        if (up && !wasUp) {
-            for (Tab t : tabs) {
-                if (t.failed) {
-                    t.failed = false;
-                    t.view.reload();
-                }
+        if (up && !wasUp) reloadFailed();
+    }
+
+    private void reloadFailed() {
+        for (Tab t : tabs) {
+            if (t.failed) {
+                t.failed = false;
+                t.view.reload();
             }
         }
     }
@@ -320,7 +374,9 @@ public class MainActivity extends Activity implements Helper.Listener {
         if (proxyReady && netUp) {
             t.view.loadUrl(url);
         } else {
+            pending.removeIf(p -> p[0] == t);  // only the last address asked for
             pending.add(new Object[]{t, url});
+            if (t == current) refreshBar();
         }
     }
 
@@ -333,13 +389,47 @@ public class MainActivity extends Activity implements Helper.Listener {
         current = t;
         t.view.setVisibility(View.VISIBLE);
         t.view.onResume();
+        if (t.asleep != null) {
+            String url = t.asleep;
+            t.asleep = null;
+            load(t, url);
+        }
         refreshBar();
+    }
+
+    /** The page process crashed, or Android took its memory: a new view, then the page again. */
+    private void revive(Tab t) {
+        if (!tabs.contains(t)) return;
+        WebView dead = t.view;
+        content.removeView(dead);
+        userScripts.detach(dead);
+        dead.destroy();
+        t.view = createWebView(t);
+        t.view.setVisibility(t == current ? View.VISIBLE : View.GONE);
+        content.addView(t.view, new FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
+        if (t.asleep == null && pendingUrl(t) == null) t.asleep = t.url == null ? HOME : t.url;
+        long now = android.os.SystemClock.elapsedRealtime();
+        boolean again = now - lastCrash < 10000;  // a page that keeps crashing: wait for a tap on reload
+        if (t != current) return;
+        lastCrash = now;
+        if (again) toast("网页反复崩溃，点刷新重试");
+        else activate(t);
+        refreshBar();
+    }
+
+    private long lastCrash = -10000;
+
+    private void reload(Tab t) {
+        if (t.asleep != null) activate(t);
+        else if (pendingUrl(t) != null) toast(netDetail);
+        else t.view.reload();
     }
 
     private void closeTab(Tab t) {
         int i = tabs.indexOf(t);
         if (i < 0) return;
         tabs.remove(i);
+        pending.removeIf(p -> p[0] == t);
         content.removeView(t.view);
         userScripts.detach(t.view);
         t.view.destroy();
@@ -401,8 +491,15 @@ public class MainActivity extends Activity implements Helper.Listener {
             }
 
             @Override
+            public boolean onRenderProcessGone(WebView view, android.webkit.RenderProcessGoneDetail detail) {
+                root.post(() -> { if (tab.view == view) revive(tab); });
+                return true;  // otherwise Android closes the whole browser
+            }
+
+            @Override
             public void onPageStarted(WebView view, String url, Bitmap favicon) {
                 tab.failed = false;
+                tab.url = url;
                 if (!WebViewFeature.isFeatureSupported(WebViewFeature.DOCUMENT_START_SCRIPT)) view.evaluateJavascript(NO_WEBRTC, null);
                 if (tab == current) refreshBar();
             }
@@ -414,6 +511,7 @@ public class MainActivity extends Activity implements Helper.Listener {
 
             @Override
             public void doUpdateVisitedHistory(WebView view, String url, boolean isReload) {
+                tab.url = url;
                 if (tab == current) refreshBar();
             }
         });
@@ -582,7 +680,11 @@ public class MainActivity extends Activity implements Helper.Listener {
             if (action == EditorInfo.IME_ACTION_GO || (ev != null && ev.getKeyCode() == KeyEvent.KEYCODE_ENTER)) {
                 String url = resolve(input.getText().toString());
                 endEditing();
-                if (url != null && current != null) load(current, url);
+                if (url != null && current != null) {
+                    current.asleep = null;
+                    load(current, url);
+                    if (!(proxyReady && netUp)) toast("线路还没连上，连上后自动打开");
+                }
                 return true;
             }
             return false;
@@ -593,8 +695,8 @@ public class MainActivity extends Activity implements Helper.Listener {
 
         reload = iconButton(R.drawable.ic_reload, v -> {
             if (current == null) return;
-            if (current.view.getProgress() < 100) current.view.stopLoading();
-            else current.view.reload();
+            if (current.asleep == null && pendingUrl(current) == null && current.view.getProgress() < 100) current.view.stopLoading();
+            else reload(current);
         });
         pillBox.addView(reload, new FrameLayout.LayoutParams(dp(40), -1, Gravity.END));
 
@@ -629,6 +731,7 @@ public class MainActivity extends Activity implements Helper.Listener {
         // Edge to edge: keep the page clear of the status bar, the bar clear of the
         // navigation bar and the keyboard.
         root.setOnApplyWindowInsetsListener((v, in) -> {
+            if (Build.VERSION.SDK_INT < 30) return in;  // the system keeps the window clear of the bars
             Insets sys = in.getInsets(WindowInsets.Type.systemBars() | WindowInsets.Type.displayCutout());
             Insets ime = in.getInsets(WindowInsets.Type.ime());
             column.setPadding(sys.left, sys.top, sys.right, 0);
@@ -637,6 +740,13 @@ public class MainActivity extends Activity implements Helper.Listener {
             return in;
         });
         setContentView(root);
+        if (Build.VERSION.SDK_INT < 30) {
+            getWindow().setSoftInputMode(android.view.WindowManager.LayoutParams.SOFT_INPUT_ADJUST_RESIZE);
+            getWindow().setStatusBarColor(barColor());
+            getWindow().setNavigationBarColor(barColor());
+            if (!dark) root.setSystemUiVisibility(View.SYSTEM_UI_FLAG_LIGHT_STATUS_BAR | View.SYSTEM_UI_FLAG_LIGHT_NAVIGATION_BAR);
+            return;
+        }
         getWindow().setStatusBarColor(Color.TRANSPARENT);
         getWindow().setNavigationBarColor(Color.TRANSPARENT);
         if (Build.VERSION.SDK_INT >= 30) {
@@ -648,7 +758,8 @@ public class MainActivity extends Activity implements Helper.Listener {
 
     private void refreshBar() {
         if (current == null) return;
-        String url = current.view.getUrl();
+        String url = pendingUrl(current);
+        if (url == null) url = current.asleep != null ? current.asleep : current.view.getUrl();
         String host = url == null ? "" : Uri.parse(url).getHost();
         address.setText(host == null || host.isEmpty() ? "搜索或输入网址" : host.replaceFirst("^www\\.", ""));
         back.setAlpha(current.view.canGoBack() ? 1f : 0.35f);
@@ -685,14 +796,25 @@ public class MainActivity extends Activity implements Helper.Listener {
         String t = text.trim();
         if (t.isEmpty()) return null;
         if (t.matches("(?i)^(https?|about|data):.*")) return t;
-        if (!t.contains(" ") && (t.matches("^[^/]+\\.[a-zA-Z]{2,}(/.*)?$") || t.matches("^\\[?[0-9a-fA-F:.]+\\]?(:\\d+)?(/.*)?$") || t.startsWith("localhost"))) {
-            return "https://" + t;
-        }
+        String scheme = schemeFor(t);
+        if (scheme != null) return scheme + t;
         try {
             return "https://www.google.com/search?q=" + URLEncoder.encode(t, StandardCharsets.UTF_8.name());
         } catch (Exception e) {
             return null;
         }
+    }
+
+    private static final String OCTET = "(25[0-5]|2[0-4]\\d|1?\\d?\\d)";
+
+    /** "https://" or "http://" (this phone, home network) for an address, null for words to search. */
+    private static String schemeFor(String t) {
+        if (t.matches("(?s).*\\s.*")) return null;
+        String host = t.split("[/?#]", 2)[0].replaceFirst(":\\d{1,5}$", "");
+        if (host.equalsIgnoreCase("localhost") || host.matches("(127|10)(\\." + OCTET + "){3}|192\\.168(\\." + OCTET + "){2}|172\\.(1[6-9]|2\\d|3[01])(\\." + OCTET + "){2}")) return "http://";
+        boolean name = host.matches("([\\p{L}\\p{N}_-]+\\.)+(\\p{L}{2,}|(?i:xn--[a-z0-9-]+))\\.?");
+        boolean ip = host.matches(OCTET + "(\\." + OCTET + "){3}") || host.matches("\\[[0-9a-fA-F:.]*:[0-9a-fA-F:.]*\\]");
+        return name || ip ? "https://" : null;
     }
 
     private String urlFromIntent(Intent intent) {
@@ -884,7 +1006,7 @@ public class MainActivity extends Activity implements Helper.Listener {
     }
 
     private void pickUserScript() {
-        Intent i = new Intent(Intent.ACTION_OPEN_DOCUMENT).setType("text/*")
+        Intent i = new Intent(Intent.ACTION_OPEN_DOCUMENT).setType("*/*")  // phones disagree on the type of .js
             .addCategory(Intent.CATEGORY_OPENABLE);
         try { startActivityForResult(i, REQUEST_SCRIPT); }
         catch (Exception e) { toast("无法打开文件选择器"); }
