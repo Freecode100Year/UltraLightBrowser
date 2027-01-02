@@ -9,7 +9,7 @@ require (
 	github.com/metacubex/mihomo v1.19.36
 	github.com/metacubex/quic-go v0.61.1-0.20260727080200-2548683b76f4
 	github.com/metacubex/sing v0.5.11
-	github.com/metacubex/tls v0.1.9
+	github.com/metacubex/tls v0.1.10
 	github.com/refraction-networking/utls v1.8.3-0.20261108164504-a13c59ffe98b
 	github.com/xtls/xray-core v1.260327.1-0.20261222153708-cb0b20ee851d
 	golang.org/x/crypto v0.62.0
@@ -37,12 +37,15 @@ require (
 	github.com/libp2p/go-netroute v0.2.1 // indirect
 	github.com/metacubex/bart v0.29.0 // indirect
 	github.com/metacubex/blake3 v0.1.0 // indirect
-	github.com/metacubex/cpu v0.1.2 // indirect
-	github.com/metacubex/hkdf v0.1.0 // indirect
-	github.com/metacubex/hpke v0.1.0 // indirect
+	github.com/metacubex/chacha20poly1305 v0.1.0 // indirect
+	github.com/metacubex/cpu v0.1.3 // indirect
+	github.com/metacubex/cryptobyte v0.1.0 // indirect
+	github.com/metacubex/hkdf v0.1.1 // indirect
+	github.com/metacubex/hpke v0.1.1 // indirect
 	github.com/metacubex/http v0.1.8 // indirect
-	github.com/metacubex/mlkem v0.1.0 // indirect
+	github.com/metacubex/mlkem v0.1.1 // indirect
 	github.com/metacubex/randv2 v0.2.0 // indirect
+	github.com/metacubex/sha3 v0.1.0 // indirect
 	github.com/metacubex/tfo-go v0.0.0-20261223020103-e3b22b78be54 // indirect
 	github.com/metacubex/wireguard-go v0.0.0-20250820062549-a6cecdd7f57f // indirect
 	github.com/miekg/dns v1.1.74 // indirect
